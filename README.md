@@ -1,0 +1,65 @@
+# Volcano Isle — 3D browser game
+
+A compact, offline, open-world browser game built with vendored Three.js. No account, no download, no build step.
+
+## Run
+
+- Double-click **`PLAY_ISLAND.bat`** — starts a tiny local server and opens the game in your default browser.
+- Or open **`index.html`** directly in Chrome/Edge/Firefox.
+
+The first load builds the island, jungle, landmarks and weather system in a few seconds.
+
+## Look and settings
+
+The interface follows the same restrained browser-game style as Pacenote Rally: dark forest-green canvas, paper-coloured HUD, condensed Oswald/Barlow type, orange tape accents, and a settings screen with **Camera / Control / Graphics / Optimization / Audio / World** tabs.
+
+| Preset | Suggested RAM | Render scale | What changes |
+| --- | --- | --- | --- |
+| Low | 4–8 GB | 60% | No shadows, reduced vegetation and particles |
+| Medium | 8–16 GB | 80% | 1024px shadows, medium detail |
+| High | 16–32 GB | 100% | 2048px shadows, dense jungle |
+| Epic / Cinematic | 32 GB+ | 100–120% | Longest view distance, maximum detail |
+
+Press **1–5** in game for quick quality presets. **Auto quality** lowers render scale automatically if FPS stays below 28.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| `WASD` | Move / drive / steer / bank |
+| `Shift` | Sprint / boost |
+| `Space` | Jump / brake |
+| `LMB` | Fire |
+| `R` | Reload |
+| `B` | Buggy |
+| `G` | Glider (after camps are cleared) |
+| `F` | Floatplane (after a 500 m glide) |
+| `Arrow Up / Down` | Plane pitch |
+| `E` | Exit vehicle |
+| `Esc` | Pause / settings menu |
+
+## The run
+
+1. Clear the three red smuggler camps. Shoot the yellow-striped red barrels for chain explosions.
+2. Press **G** to launch the glider. Fly **500 m** to unlock the final sequence.
+3. Press **F** to launch the floatplane. Fly **2 km** to complete the expedition, then keep exploring.
+
+## World
+
+- ~8 km volcanic island with crater lake, black-sand coves, ridges and beaches
+- 17-island archipelago backdrop
+- Baked low-poly jungle: palms, bushes, rocks and grass
+- Pirate ship, dock, ruin arch, shipwreck and watchtower landmarks
+- Smugglers, wild boars, explosive fuel barrels and pickups
+- Day/night cycle, clear/rain/storm weather, clouds, birds, smoke and volcanic bombs
+- Minimap, objective beacons, HUD, notifications, pause menu and persistent settings
+
+Everything is procedural and local: `vendor/three.min.js` and the two font families are included, so the game works offline.
+
+## Files
+
+- `index.html` — UI and canvas
+- `styles.css` — Pacenote-Rally-inspired interface
+- `game.js` — world, gameplay, vehicles, weather and UI
+- `serve.ps1` — optional tiny local server
+- `vendor/` — Three.js and fonts

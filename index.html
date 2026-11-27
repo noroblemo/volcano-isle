@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Volcano Isle — 3D Browser Game</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="game" aria-label="Volcano Isle game view"></canvas>
+
+  <div id="vignette"></div>
+  <div id="damageFlash"></div>
+  <div id="crosshair" class="hidden"><span></span><span></span><span></span><span></span></div>
+  <div id="hitmarker" class="hidden">×</div>
+
+  <div id="hud" class="hidden">
+    <div class="hud-top-left">
+      <div class="eyebrow">VOLCANO ISLE <span class="tape-dot"></span> OPEN WORLD</div>
+      <div id="objectiveTitle" class="objective-title">CLEAR THE SMUGGLER CAMPS</div>
+      <div class="objective-row"><div id="objectiveBar" class="objective-bar"><i></i></div><span id="objectiveCount">0 / 3</span></div>
+      <div id="objectiveSub" class="objective-sub">Find the red camp markers on the map</div>
+    </div>
+
+    <div class="hud-top-right">
+      <div class="stat-line"><span id="clock">06:20</span><b id="period">DAWN</b></div>
+      <div class="stat-line small"><span id="weather">CLEAR</span><span id="fps">60 FPS</span></div>
+      <div class="stat-line small"><span id="qualityTag">HIGH</span><span id="vehicleTag">ON FOOT</span></div>
+    </div>
+
+    <div class="hud-bottom-left">
+      <div class="meter"><label>HEALTH</label><div class="meter-track"><i id="healthBar"></i></div><span id="healthNum">100</span></div>
+      <div class="meter"><label>AMMO</label><div class="meter-track ammo"><i id="ammoBar"></i></div><span id="ammoNum">120 / 300</span></div>
+      <div id="statusLine" class="status-line">WASD move · SHIFT sprint · LMB fire · R reload</div>
+    </div>
+
+    <div class="hud-bottom-right">
+      <div class="map-head"><span>ISLAND MAP</span><b>8 KM</b></div>
+      <canvas id="minimap" width="180" height="180"></canvas>
+      <div class="map-key"><span class="key-you">YOU</span><span class="key-camp">CAMP</span><span class="key-plane">PLANE</span></div>
+    </div>
+
+    <div id="hint" class="hint hidden"></div>
+    <div id="finalBanner" class="final-banner hidden">
+      <span>EXPEDITION COMPLETE</span>
+      <strong>THE ARCHIPELAGO IS YOURS</strong>
+      <small>Press ESC for settings · Keep flying</small>
+    </div>
+  </div>
+
+  <div id="notifications"></div>
+
+  <section id="menu" class="screen hub">
+    <div class="menu-shade"></div>
+    <div class="brand">
+      <div class="brand-kicker">A SMALL BIG ISLAND</div>
+      <h1>VOLCANO <em>ISLE</em></h1>
+      <p>One of you drives. One of you flies. The island hides everything past the next ridge.</p>
+    </div>
+    <nav class="hub-nav" aria-label="Main menu">
+      <button class="menu-btn primary" data-action="play"><b>PLAY</b><span>New expedition · solo sandbox</span></button>
+      <button class="menu-btn" data-action="garage"><b>GARAGE</b><span>Buggy, glider and floatplane</span></button>
+      <button class="menu-btn" data-action="help"><b>HOW TO PLAY</b><span>Controls, objectives and tips</span></button>
+      <button class="menu-btn" data-action="settings"><b>SETTINGS</b><span>Camera, controls, graphics and sound</span></button>
+    </nav>
+    <div class="menu-foot">
+      <button id="fullscreenBtn" class="ghost-btn">FULL SCREEN</button>
+      <span>LOCAL SAVE · NO ACCOUNT · NO DOWNLOAD</span>
+    </div>
+  </section>
+
+  <section id="panelScreen" class="screen center-screen hidden">
+    <div class="panel wide" id="panelCard">
+      <header class="scr-head">
+        <button id="panelBack" class="back-btn">← BACK</button>
+        <h2 id="panelTitle">SETTINGS</h2>
+      </header>
+      <div id="panelContent" class="panel-content"></div>
+    </div>
+  </section>
+
+  <section id="pauseScreen" class="screen center-screen hidden">
+    <div class="panel narrow">
+      <header class="scr-head">
+        <span class="scr-head-label">VOLCANO ISLE</span>
+        <h2>PAUSED</h2>
+      </header>
+      <nav class="vlist">
+        <button data-pause="resume" class="menu-btn primary"><b>RESUME</b><span>Back to the island</span></button>
+        <button data-pause="restart" class="menu-btn"><b>RESTART</b><span>New expedition</span></button>
+        <button data-pause="settings" class="menu-btn"><b>SETTINGS</b><span>Camera, controls, graphics and sound</span></button>
+        <button data-pause="help" class="menu-btn"><b>HOW TO PLAY</b><span>Controls and objectives</span></button>
+        <button data-pause="menu" class="menu-btn"><b>MAIN MENU</b><span>Leave the island</span></button>
+      </nav>
+    </div>
+  </section>
+
+  <div id="loading" class="loading">
+    <div class="loading-inner">
+      <div class="loading-mark">VOLCANO ISLE</div>
+      <div class="loading-text">GETTING REALISTIC GRAPHICS READY…</div>
+      <div class="loading-bar"><i></i></div>
+      <div id="loadingDetail" class="loading-detail">building terrain</div>
+    </div>
+  </div>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
