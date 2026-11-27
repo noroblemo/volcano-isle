@@ -30,7 +30,7 @@ Press **1–5** in game for quick quality presets. **Auto quality** reacts to re
 | `Shift` | Sprint / boost |
 | `Space` | Jump / brake |
 | `LMB` | Hold to fire; drag to look if pointer lock is unavailable (drag does not fire) |
-| `RMB drag` | Look without firing when pointer lock is unavailable |
+| `RMB` | Hold to aim; drag to look without firing when pointer lock is unavailable |
 | `R` | Reload |
 | `B` | Buggy (called to your position) |
 | `G` | Glider (after camps are cleared) |
@@ -56,8 +56,8 @@ Press **1–5** in game for quick quality presets. **Auto quality** reacts to re
 - Smugglers, wild boars, explosive fuel barrels and pickups
 - Day/night cycle, clear/rain/storm weather, clouds, birds, smoke and volcanic bombs
 - Minimap, objective beacons, HUD, notifications, pause menu and persistent settings
-- Third-person over-the-shoulder camera with eased foot/vehicle switching, height-field terrain collision and an above-ground clamp
-- Original fedora-wearing, satchel-and-whip adventurer model generated in Blender, with boot-footprint ground clearance
+- Third-person over-the-shoulder camera with eased foot/vehicle switching, precision aim, height-field terrain collision and an above-ground clamp
+- Human-scale fedora-wearing, satchel-and-whip adventurer generated in Blender, with boot-footprint ground clearance and five saved outfit palettes
 - Instanced particles, hidden collision meshes, cached HUD writes and distance-aware camp lights for stable frame rates
 
 Everything is procedural and local: `vendor/three.min.js`, the two font families and the Blender-built character are included, so the game works offline.

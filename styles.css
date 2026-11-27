@@ -40,6 +40,8 @@ button{cursor:pointer}
 #crosshair span:nth-child(2){left:10px;bottom:0;width:2px;height:6px}
 #crosshair span:nth-child(3){top:10px;left:0;height:2px;width:6px}
 #crosshair span:nth-child(4){top:10px;right:0;height:2px;width:6px}
+#crosshair.aiming{transform:translate(-50%,-50%) scale(.62);opacity:1}
+#crosshair.aiming span{background:var(--tape)}
 #hitmarker{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:7;color:var(--paper);font:700 30px/1 var(--display);text-shadow:0 0 8px rgba(0,0,0,.9);opacity:0;pointer-events:none}
 #hitmarker.show{animation:hit .22s ease-out}
 @keyframes hit{0%{opacity:1;transform:translate(-50%,-50%) scale(1.4)}100%{opacity:0;transform:translate(-50%,-50%) scale(.7)}}
@@ -158,6 +160,15 @@ button{cursor:pointer}
 .vlist{display:flex;flex-direction:column;background:var(--line);border-top:1px solid var(--line)}
 .vlist .menu-btn{border-bottom:1px solid var(--line)}
 .vlist .menu-btn:last-child{border-bottom:0}
+.outfit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px}
+.outfit-card{text-align:left;background:rgba(236,238,226,.05);border:1px solid var(--line);border-bottom-width:2px;color:var(--text);padding:12px 13px;transition:background .12s,border-color .12s,transform .12s}
+.outfit-card:hover{background:rgba(29,46,37,.75);transform:translateY(-2px)}
+.outfit-card.on{border-color:var(--tape);background:rgba(255,107,26,.12)}
+.outfit-card b{display:block;font:600 16px/1 var(--display);letter-spacing:.08em;text-transform:uppercase;color:var(--paper)}
+.outfit-card small{display:block;color:var(--muted);font-size:12px;line-height:1.3;margin-top:5px}
+.outfit-card.on small{color:#e8c7ab}
+.swatches{display:flex;gap:4px;margin-bottom:10px}
+.swatches i{display:block;width:24px;height:9px;border:1px solid rgba(0,0,0,.35);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
 
 /* Loading */
 .loading{position:absolute;inset:0;z-index:30;background:var(--night);display:flex;align-items:center;justify-content:center;transition:opacity .45s}

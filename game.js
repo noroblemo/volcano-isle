@@ -7,6 +7,11 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const TAU = Math.PI * 2;
+// The Blender model is authored at ~50 units tall. The world treats a human as
+// ~22 units, close to the buggy and smuggler scale, so scale it once at build.
+const AVATAR_SCALE = 0.44;
+const EYE_HEIGHT = 17.5;
+const BOOT_SPAN = 4;
 
 function mulberry32(seed) {
   return function () {
@@ -88,11 +93,49 @@ function terrainNormal(x, z) {
 }
 
 /* ---------- settings ---------- */
+const OUTFITS = {
+  Explorer: {
+    desc: 'Fedora, field coat and satchel — the classic island kit.',
+    coat: '#6b4a2b', shirt: '#d8c49a', strap: '#35220f', satchel: '#4a301d',
+    skin: '#b98a65', eyes: '#1c1712', hat: '#5a3a24', band: '#2e1d12',
+    arm: '#6b4a2b', hand: '#b98a65', trouser: '#9c8b62', boot: '#3a2718', whip: '#2e1d12'
+  },
+  Ranger: {
+    desc: 'Pine-green trail layers for the forest ridges.',
+    coat: '#31543c', shirt: '#d7d2b2', strap: '#3b2d1f', satchel: '#6c4b2a',
+    skin: '#b98a65', eyes: '#1c1712', hat: '#2e4734', band: '#c88935',
+    arm: '#2e4734', hand: '#b98a65', trouser: '#4d5840', boot: '#29231b', whip: '#3b2d1f'
+  },
+  NightOps: {
+    desc: 'Low-light greys for smuggler camps after dark.',
+    coat: '#2c3638', shirt: '#8aa09a', strap: '#171d1d', satchel: '#243033',
+    skin: '#b98a65', eyes: '#10191b', hat: '#222a2c', band: '#e07628',
+    arm: '#222a2c', hand: '#8d725f', trouser: '#333d3e', boot: '#15191a', whip: '#171d1d'
+  },
+  Volcano: {
+    desc: 'Ember-orange jacket built for the black sand.',
+    coat: '#963c24', shirt: '#e3c9a2', strap: '#3a241c', satchel: '#5c3222',
+    skin: '#b98a65', eyes: '#1c1712', hat: '#4e2e22', band: '#ff6b1a',
+    arm: '#963c24', hand: '#b98a65', trouser: '#4b4038', boot: '#241d19', whip: '#3a241c'
+  },
+  Safari: {
+    desc: 'Sun-bleached khaki for long, hot crossings.',
+    coat: '#b6a173', shirt: '#efe4c3', strap: '#5d4a31', satchel: '#7c5a36',
+    skin: '#c7956d', eyes: '#1c1712', hat: '#8d7b52', band: '#4e3d27',
+    arm: '#b6a173', hand: '#c7956d', trouser: '#8f8665', boot: '#4b3827', whip: '#5d4a31'
+  }
+};
+const OUTFIT_ALIAS = { torso: 'coat', head: 'skin', hatBand: 'band', arm: 'arm', hand: 'hand', leg: 'trouser', boot: 'boot' };
+function outfitColor(partName, palette) {
+  const base = partName.replace(/[LR]$/, '');
+  return palette[base] || palette[OUTFIT_ALIAS[base] || base] || null;
+}
 const DEFAULT_SETTINGS = {
   quality: 'Medium', renderScale: 85, shadows: true, vegetation: 62,
   drawDistance: 12000, particles: 60, rain: true, autoQuality: true,
   fov: 72, followDistance: 100, shake: 100, sensitivity: 100, invertY: false,
-  master: 75, sfx: 85, wind: 45, dayLength: 420, liveWorld: true, hints: true
+  aim: true, master: 75, sfx: 85, wind: 45, dayLength: 420, liveWorld: true, hints: true,
+  outfit: 'Explorer'
 };
 const QUALITY = {
   Low:      { pixel: 0.62, shadow: 512,  fog: 0.000120, veg: 38,  particles: 30, scale: 65 },
@@ -112,11 +155,12 @@ function loadSettings() {
     const raw = JSON.parse(localStorage.getItem('volcano-isle-settings') || '{}');
     const out = Object.assign({}, DEFAULT_SETTINGS, raw);
     if (!QUALITY[out.quality]) out.quality = DEFAULT_SETTINGS.quality;
+    if (!OUTFITS[out.outfit]) out.outfit = DEFAULT_SETTINGS.outfit;
     for (const [key, bounds] of Object.entries(SETTING_BOUNDS)) {
       const v = Number(out[key]);
       out[key] = Number.isFinite(v) ? clamp(v, bounds[0], bounds[1]) : DEFAULT_SETTINGS[key];
     }
-    for (const key of ['shadows', 'rain', 'autoQuality', 'invertY', 'liveWorld', 'hints']) {
+    for (const key of ['shadows', 'rain', 'autoQuality', 'invertY', 'liveWorld', 'hints', 'aim']) {
       out[key] = typeof raw[key] === 'boolean' ? raw[key] : DEFAULT_SETTINGS[key];
     }
     return out;
@@ -699,8 +743,30 @@ function box(w, h, d, mat, x, y, z, ry = 0) {
   m.castShadow = true; m.receiveShadow = true;
   return m;
 }
+// Rounded box for close-up props; keeps the paper/low-poly look but removes
+// hard corner highlights on vehicles, pickups and characters.
+function softBox(w, h, d, r, mat, x, y, z, ry = 0) {
+  const rad = Math.min(r, w * 0.45, h * 0.45, d * 0.45);
+  const g = new THREE.BoxGeometry(w, h, d, 3, 3, 3);
+  const p = g.attributes.position, n = g.attributes.normal;
+  const hw = w / 2 - rad, hh = h / 2 - rad, hd = d / 2 - rad;
+  for (let i = 0; i < p.count; i++) {
+    const px = p.getX(i), py = p.getY(i), pz = p.getZ(i);
+    const cx = clamp(px, -hw, hw), cy = clamp(py, -hh, hh), cz = clamp(pz, -hd, hd);
+    let dx = px - cx, dy = py - cy, dz = pz - cz;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    dx /= len; dy /= len; dz /= len;
+    p.setXYZ(i, cx + dx * rad, cy + dy * rad, cz + dz * rad);
+    n.setXYZ(i, dx, dy, dz);
+  }
+  p.needsUpdate = true; n.needsUpdate = true;
+  const m = new THREE.Mesh(g, mat);
+  m.position.set(x, y, z); m.rotation.y = ry;
+  m.castShadow = true; m.receiveShadow = true;
+  return m;
+}
 function cylinder(rt, rb, h, mat, x, y, z, sides = 8) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, sides), mat);
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, Math.max(10, sides)), mat);
   m.position.set(x, y, z);
   m.castShadow = true; m.receiveShadow = true;
   return m;
@@ -912,17 +978,17 @@ const barrels = [];
 const pickups = [];
 const hitTargets = [];
 const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
-const SPAWN = { x: 3400, z: 700, y: islandHeight(3400, 700) + 2 };
+const SPAWN = { x: 3400, z: 700, y: islandHeight(3400, 700) };
 const MAG_SIZE = 30;
 
 const player = {
-  mode: 'foot', pos: vec(SPAWN.x, SPAWN.y + 1.7, SPAWN.z),
+  mode: 'foot', pos: vec(SPAWN.x, SPAWN.y + EYE_HEIGHT, SPAWN.z),
   vel: vec(0, 0, 0), yaw: Math.atan2(SPAWN.x, SPAWN.z), pitch: -0.04,
   health: 100, ammo: MAG_SIZE, reserve: 180, grounded: true, invuln: 0,
   speed: 0, throttle: 0, bank: 0, airPitch: 0,
   gliderUnlocked: false, planeUnlocked: false, finalComplete: false,
   glideDistance: 0, planeDistance: 0, kills: 0, wildlifeKills: 0,
-  paused: false, reloadTimer: 0, fireTimer: 0
+  paused: false, reloadTimer: 0, fireTimer: 0, aiming: false
 };
 
 function addHitSphere(group, entity, y, radius, head) {
@@ -945,19 +1011,20 @@ function createSmuggler(x, z, camp) {
     const leg = box(4, 15, 5, M.darkRock, dx, 7.5, 0);
     g.add(leg); legs.push(leg);
   }
-  g.add(cylinder(7.5, 9, 20, M.cloth, 0, 25, 0, 7));
-  const head = new THREE.Mesh(new THREE.SphereGeometry(5.2, 8, 6), M.skin);
+  g.add(cylinder(7.5, 9, 20, M.cloth, 0, 25, 0, 12));
+  const head = new THREE.Mesh(new THREE.SphereGeometry(5.2, 12, 9), M.skin);
   head.position.y = 41; g.add(head);
   const band = cylinder(5.6, 5.3, 3.4, camp.index === 2 ? M.darkRock : M.red, 0, 45, 0, 8);
   g.add(band);
-  const brim = cylinder(9, 9, 1.2, M.wood, 0, 47, 0, 8);
+  const brim = cylinder(9, 9, 1.2, M.wood, 0, 47, 0, 14);
   g.add(brim);
   const gun = box(4, 4, 24, M.metal, 7, 28, -10);
   g.add(gun);
+  g.scale.setScalar(0.56);
   const enemy = {
     kind: 'smuggler', group: g, home: vec(x, y, z), hp: 100, maxHp: 100,
     speed: rnd(12, 8), aggro: 430, attack: 0, wander: rnd(4), target: null,
-    dead: false, deathTimer: 0, phase: rnd(TAU), legs, camp, hit: null
+    strafe: rng() < 0.5 ? -1 : 1, dead: false, deathTimer: 0, phase: rnd(TAU), legs, camp, hit: null
   };
   enemy.hit = addHitSphere(g, enemy, 25, 8.5, false);
   addHitSphere(g, enemy, 41, 5.8, true);
@@ -986,7 +1053,7 @@ function createBoar(x, z) {
   const enemy = {
     kind: 'boar', group: g, home: vec(x, y, z), hp: 78, maxHp: 78,
     speed: rnd(20, 14), aggro: 190, attack: 0, wander: rnd(4), target: null,
-    dead: false, deathTimer: 0, phase: rnd(TAU), legs, camp: null, hit: null
+    charge: 0, chargeDir: null, dead: false, deathTimer: 0, phase: rnd(TAU), legs, camp: null, hit: null
   };
   enemy.hit = addHitSphere(g, enemy, 12, 9, false);
   g.userData.entity = enemy;
@@ -1015,7 +1082,7 @@ function createPickup(x, z, type) {
   g.position.set(x, y + 5, z);
   const mat = type === 'health' ? new THREE.MeshStandardMaterial({ color: 0x59d08a, emissive: 0x1c6b3b, emissiveIntensity: 0.7 })
                                 : new THREE.MeshStandardMaterial({ color: 0xffb14a, emissive: 0x8a4a10, emissiveIntensity: 0.6 });
-  const core = new THREE.Mesh(new THREE.BoxGeometry(9, 9, 9), mat);
+  const core = softBox(9, 9, 9, 1.6, mat, 0, 0, 0);
   g.add(core);
   g.add(box(13, 2, 2, M.canvas, 0, 0, 4.7));
   const p = { group: g, pos: vec(x, y, z), type, collected: false, phase: rnd(TAU) };
@@ -1046,11 +1113,20 @@ function buildEntities() {
 
 /* ---------- adventurer model (built in Blender) ---------- */
 let adventurer = null;
+function applyOutfit() {
+  if (!adventurer) return;
+  const palette = OUTFITS[settings.outfit] || OUTFITS.Explorer;
+  for (const [name, mat] of Object.entries(adventurer.materials)) {
+    const color = outfitColor(name, palette);
+    if (color) mat.color.set(color);
+  }
+}
 function buildAdventurer() {
   const data = window.ADVENTURER_MODEL;
   if (!data || !data.parts || !data.parts.length) return;
   const root = new THREE.Group();
   const groups = Object.create(null);
+  const materials = Object.create(null);
   const defs = Object.create(null);
   for (const part of data.parts) {
     defs[part.name] = part;
@@ -1064,13 +1140,15 @@ function buildAdventurer() {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(flat, 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-      color: new THREE.Color(part.color), roughness: 0.92, flatShading: true
-    }));
+    const mat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(part.color), roughness: 0.86, metalness: 0.02, flatShading: false
+    });
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     g.add(mesh);
     groups[part.name] = g;
+    materials[part.name] = mat;
   }
   for (const part of data.parts) {
     const group = groups[part.name];
@@ -1082,9 +1160,11 @@ function buildAdventurer() {
       root.add(group);
     }
   }
+  root.scale.setScalar(AVATAR_SCALE);
   root.visible = false;
   scene.add(root);
-  adventurer = { root, parts: groups };
+  adventurer = { root, parts: groups, materials };
+  applyOutfit();
 }
 function updateAdventurer(dt) {
   if (!adventurer) return;
@@ -1096,49 +1176,55 @@ function updateAdventurer(dt) {
   // single centre sample let one boot sink several metres into the mesh.
   const c = Math.cos(player.yaw), s = Math.sin(player.yaw);
   let highest = -Infinity;
-  for (const ox of [-12, 0, 12]) {
-    for (const oz of [-12, 0, 12]) {
+  for (const ox of [-BOOT_SPAN, 0, BOOT_SPAN]) {
+    for (const oz of [-BOOT_SPAN, 0, BOOT_SPAN]) {
       const wx = player.pos.x + ox * c + oz * s;
       const wz = player.pos.z - ox * s + oz * c;
       highest = Math.max(highest, groundHeight(wx, wz));
     }
   }
-  const targetY = Math.max(player.pos.y - 1.7, highest) + 0.35;
+  const targetY = Math.max(player.pos.y - EYE_HEIGHT, highest) + 0.2;
   // Rise quickly so boots never sink, settle gently when walking downhill.
   const rate = targetY > adventurer.root.position.y ? 24 : 10;
   const y = wasVisible ? lerp(adventurer.root.position.y, targetY, 1 - Math.exp(-dt * rate)) : targetY;
-  adventurer.root.position.set(player.pos.x, y, player.pos.z);
-  adventurer.root.rotation.y = player.yaw;
-  const walk = clamp(Math.hypot(player.vel.x, player.vel.z) / 14, 0, 1);
+  const speed = Math.hypot(player.vel.x, player.vel.z);
+  const walk = clamp(speed / 16, 0, 1);
+  const bob = Math.abs(Math.sin(player.phase * 17)) * 0.16 * walk;
+  adventurer.root.position.set(player.pos.x, y + bob, player.pos.z);
+  adventurer.root.rotation.set(0, player.yaw, 0);
   const swing = Math.sin(player.phase * 9) * 0.55 * walk;
   const p = adventurer.parts;
   if (p.armL) p.armL.rotation.x = swing;
   if (p.armR) p.armR.rotation.x = -swing;
   if (p.legL) p.legL.rotation.x = -swing;
   if (p.legR) p.legR.rotation.x = swing;
+  const localX = player.vel.x * c - player.vel.z * s;
+  const lean = clamp(localX * 0.005, -0.10, 0.10);
+  if (p.torso) p.torso.rotation.z = lerp(p.torso.rotation.z, -lean, 1 - Math.exp(-dt * 8));
+  if (p.head) p.head.rotation.x = lerp(p.head.rotation.x, clamp(-player.pitch * 0.3, -0.22, 0.22), 1 - Math.exp(-dt * 8));
 }
 
 /* ---------- vehicles ---------- */
 const vehicles = {};
 function buildVehicles() {
   const buggy = new THREE.Group();
-  buggy.add(box(15, 5, 24, new THREE.MeshStandardMaterial({ color: 0xe07b2a, roughness: 0.55, metalness: 0.2 }), 0, 7, 0));
-  buggy.add(box(13, 4, 10, M.darkRock, 0, 11, 2));
+  buggy.add(softBox(15, 5, 24, 1.6, new THREE.MeshStandardMaterial({ color: 0xe07b2a, roughness: 0.55, metalness: 0.2 }), 0, 7, 0));
+  buggy.add(softBox(13, 4, 10, 1.2, M.darkRock, 0, 11, 2));
   for (const dx of [-7.5, 7.5]) for (const dz of [-8, 8]) {
-    const w = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.2, 3.2, 10), M.darkRock);
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.2, 3.2, 14), M.darkRock);
     w.rotation.z = Math.PI / 2; w.position.set(dx, 5, dz); w.castShadow = true;
     buggy.add(w); (buggy.userData.wheels || (buggy.userData.wheels = [])).push(w);
   }
   for (const dx of [-5, 5]) buggy.add(cylinder(0.8, 0.8, 14, M.metal, dx, 17, -2, 6));
   buggy.add(box(14, 2, 2, M.metal, 0, 24, -2));
-  for (const dx of [-5, 5]) buggy.add(new THREE.Mesh(new THREE.SphereGeometry(2, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe9b0 })));
+  for (const dx of [-5, 5]) buggy.add(new THREE.Mesh(new THREE.SphereGeometry(2, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffe9b0 })));
   buggy.children.slice(-2).forEach((m, i) => m.position.set(i ? 5 : -5, 9, -12));
   buggy.visible = false;
   scene.add(buggy);
   vehicles.buggy = { group: buggy, wheels: buggy.userData.wheels };
 
   const glider = new THREE.Group();
-  const wing = box(26, 0.8, 6.5, new THREE.MeshStandardMaterial({ color: 0xf0e5c8, roughness: 0.8, side: THREE.DoubleSide }), 0, 4, 0);
+  const wing = softBox(26, 0.8, 6.5, 0.32, new THREE.MeshStandardMaterial({ color: 0xf0e5c8, roughness: 0.8, side: THREE.DoubleSide }), 0, 4, 0);
   glider.add(wing);
   glider.add(box(4, 4, 14, M.wood, 0, 3, 0));
   glider.add(box(2, 8, 2, M.metal, 0, 5, 0));
@@ -1150,12 +1236,12 @@ function buildVehicles() {
   vehicles.glider = { group: glider };
 
   const plane = new THREE.Group();
-  plane.add(box(8, 7, 38, new THREE.MeshStandardMaterial({ color: 0xe9dfc6, roughness: 0.55, metalness: 0.15 }), 0, 4, 0));
+  plane.add(softBox(8, 7, 38, 2.1, new THREE.MeshStandardMaterial({ color: 0xe9dfc6, roughness: 0.55, metalness: 0.15 }), 0, 4, 0));
   plane.add(new THREE.Mesh(new THREE.ConeGeometry(4.2, 13, 8), M.metal));
   plane.children[plane.children.length - 1].rotation.x = -Math.PI / 2;
   plane.children[plane.children.length - 1].position.set(0, 4, -24);
-  plane.add(box(38, 0.9, 8, new THREE.MeshStandardMaterial({ color: 0xf1e8d2, roughness: 0.7 }), 0, 4, 0));
-  plane.add(box(15, 0.8, 6, M.metal, 0, 5, -14));
+  plane.add(softBox(38, 0.9, 8, 0.35, new THREE.MeshStandardMaterial({ color: 0xf1e8d2, roughness: 0.7 }), 0, 4, 0));
+  plane.add(softBox(15, 0.8, 6, 0.3, M.metal, 0, 5, -14));
   plane.add(box(2, 9, 2, M.metal, 0, 9, -13));
   for (const dx of [-7.5, 7.5]) {
     plane.add(box(3.5, 3, 28, new THREE.MeshStandardMaterial({ color: 0xd9d4c3, roughness: 0.7 }), dx, -2, 1));
@@ -1618,7 +1704,7 @@ function exitVehicle() {
   const group = player.mode === 'buggy' ? vehicles.buggy.group : player.mode === 'glider' ? vehicles.glider.group : vehicles.plane.group;
   const r = rightFromYaw(player.yaw);
   const nx = group.position.x + r.x * 12, nz = group.position.z + r.z * 12;
-  player.pos.set(nx, Math.max(groundHeight(nx, nz) + 1.7, group.position.y + 2), nz);
+  player.pos.set(nx, Math.max(groundHeight(nx, nz) + EYE_HEIGHT, group.position.y + 2), nz);
   player.mode = 'foot';
   camTransition = 1;
   player.speed = 0; player.throttle = 0; player.vel.set(0, 0, 0);
@@ -1648,16 +1734,16 @@ function updatePlayer(dt) {
     const wish = f.clone().multiplyScalar(mz).add(r.clone().multiplyScalar(mx));
     if (wish.lengthSq() > 0) wish.normalize();
     const sprint = keys.ShiftLeft || keys.ShiftRight;
-    let speed = sprint ? 22 : 14;
+    let speed = sprint ? 28 : 16;
     if (groundHeight(player.pos.x, player.pos.z) < 4) speed *= 0.7;
     const target = wish.multiplyScalar(speed);
     const k = 1 - Math.exp(-dt * 11);
     player.vel.x = lerp(player.vel.x, target.x, k);
     player.vel.z = lerp(player.vel.z, target.z, k);
-    if (keys.Space && player.grounded) { player.vel.y = 18; player.grounded = false; }
-    player.vel.y -= 52 * dt;
+    if (keys.Space && player.grounded) { player.vel.y = 34; player.grounded = false; }
+    player.vel.y -= 80 * dt;
     player.pos.addScaledVector(player.vel, dt);
-    const ground = Math.max(groundHeight(player.pos.x, player.pos.z), 0.5) + 1.7;
+    const ground = Math.max(groundHeight(player.pos.x, player.pos.z), 0.5) + EYE_HEIGHT;
     if (player.pos.y < ground) { player.pos.y = ground; player.vel.y = 0; player.grounded = true; }
   } else if (player.mode === 'buggy') {
     const g = vehicles.buggy.group;
@@ -1748,9 +1834,9 @@ function updatePlayer(dt) {
 
 let camTransition = 0;
 const camLook = vec(0, 0, 0);
-function cameraFloorAt(x, z) { return Math.max(groundHeight(x, z), 0) + 5; }
-function keepCameraAboveWorld() {
-  const floor = cameraFloorAt(camera.position.x, camera.position.z);
+function cameraFloorAt(x, z, margin = 4) { return Math.max(groundHeight(x, z), 0) + margin; }
+function keepCameraAboveWorld(margin = 4) {
+  const floor = cameraFloorAt(camera.position.x, camera.position.z, margin);
   if (camera.position.y < floor) camera.position.y = floor;
 }
 function updateCamera(dt) {
@@ -1768,25 +1854,27 @@ function updateCamera(dt) {
   const ease = switching ? 2.8 : 1;
   let look;
   if (player.mode === 'foot') {
-    // Third-person orbit. Cheap height-field marching replaces a 165k-triangle
-    // raycast, so terrain collision costs the same on every machine.
+    // Third-person orbit at human scale. Cheap height-field marching replaces a
+    // 165k-triangle raycast, so terrain collision costs the same on every machine.
     const cp = Math.cos(player.pitch);
     const orbit = vec(-Math.sin(player.yaw) * cp, Math.sin(player.pitch), -Math.cos(player.yaw) * cp);
-    const pivot = player.pos.clone().add(vec(0, 30, 0));
-    const dist = settings.followDistance * 0.38;
-    const desired = pivot.clone().addScaledVector(orbit, -dist).addScaledVector(rightFromYaw(player.yaw), 4);
+    const pivot = player.pos.clone().add(vec(0, 2, 0));
+    const aiming = player.aiming && settings.aim;
+    const dist = settings.followDistance * (aiming ? 0.17 : 0.28);
+    const shoulder = aiming ? 3.6 : 2.2;
+    const desired = pivot.clone().addScaledVector(orbit, -dist).addScaledVector(rightFromYaw(player.yaw), shoulder);
     const toCam = desired.clone().sub(pivot);
     const len = toCam.length();
     if (len > 0.5) {
       toCam.divideScalar(len);
-      const hitDist = heightRayDistance(pivot, toCam, len, 3);
-      if (hitDist < len) desired.copy(pivot).addScaledVector(toCam, Math.max(2.5, hitDist - 1));
+      const hitDist = heightRayDistance(pivot, toCam, len, 2.5);
+      if (hitDist < len) desired.copy(pivot).addScaledVector(toCam, Math.max(1.5, hitDist - 1));
     }
-    desired.y = Math.max(desired.y, cameraFloorAt(desired.x, desired.z));
+    desired.y = Math.max(desired.y, cameraFloorAt(desired.x, desired.z, 3));
     camera.position.lerp(desired, 1 - Math.exp(-dt * 12 / ease));
     camera.position.add(jitter.multiplyScalar(0.25));
-    keepCameraAboveWorld();
-    look = camera.position.clone().addScaledVector(orbit, 120);
+    keepCameraAboveWorld(3);
+    look = camera.position.clone().addScaledVector(orbit, aiming ? 150 : 120);
   } else {
     const dist = settings.followDistance * (player.mode === 'plane' ? 0.72 : player.mode === 'glider' ? 0.42 : 0.25);
     const height = player.mode === 'plane' ? 17 : player.mode === 'glider' ? 10 : 7;
@@ -1801,7 +1889,9 @@ function updateCamera(dt) {
   look.y = Math.max(look.y, cameraFloorAt(look.x, look.z));
   camLook.lerp(look, 1 - Math.exp(-dt * (switching ? 3.5 : 12)));
   camera.lookAt(camLook);
-  const targetFov = settings.fov + (player.mode === 'plane' ? player.speed / 14 : player.mode === 'buggy' ? Math.abs(player.speed) / 12 : 0);
+  const targetFov = settings.fov
+    + (player.mode === 'plane' ? player.speed / 14 : player.mode === 'buggy' ? Math.abs(player.speed) / 12 : 0)
+    - (player.mode === 'foot' && player.aiming && settings.aim ? 8 : 0);
   const nextFov = lerp(camera.fov, targetFov, 1 - Math.exp(-dt * 3));
   if (Math.abs(nextFov - camera.fov) > 0.01) {
     camera.fov = nextFov;
@@ -1824,7 +1914,14 @@ function shoot() {
   if (player.ammo <= 0) { reload(); return; }
   player.ammo--; player.fireTimer = 0.15;
   sfx('shot'); addShake(0.16);
-  const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.normalize();
+  const aiming = player.aiming && settings.aim;
+  const speed = Math.hypot(player.vel.x, player.vel.z);
+  const spread = aiming ? 0.0015 : speed > 3 ? 0.010 : 0.0045;
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  dir.addScaledVector(rightFromYaw(player.yaw), rnd(spread, -spread));
+  dir.y += rnd(spread, -spread);
+  dir.normalize();
+  player.pitch = clamp(player.pitch + (aiming ? 0.003 : 0.007), -1.25, 0.85);
   raycaster.set(camera.position, dir);
   raycaster.far = 1800;
   const hits = raycaster.intersectObjects(hitTargets, false).filter((h) => {
@@ -1846,7 +1943,7 @@ function shoot() {
   spawnParticle(muzzle, vec(rnd(5, -5), rnd(5, -2), rnd(5, -5)), 0.08, 2.2, 0xffd27a, 0, 0.9);
   if (best && best.object && best.object.userData.entity) {
     const ent = best.object.userData.entity;
-    if (ent.kind === 'smuggler' || ent.kind === 'boar') damageEnemy(ent, best.object.userData.head ? 72 : 34);
+    if (ent.kind === 'smuggler' || ent.kind === 'boar') damageEnemy(ent, best.object.userData.head ? 90 : 42);
     else explodeBarrel(ent);
   } else if (best) spawnDust(best.point, 0xa39372, 4);
 }
@@ -1877,7 +1974,11 @@ function killEnemy(enemy) {
     const beacon = campMarkers[enemy.camp.index];
     beacon.mat.color.setHex(0x59d08a);
     beacon.cap.material.color.setHex(0x59d08a);
-    toast(enemy.camp.name + ' CLEARED', 'good', 'Smugglers neutralised');
+    player.health = Math.min(100, player.health + 15);
+    player.reserve += 30;
+    createPickup(enemy.camp.x, enemy.camp.z, 'ammo');
+    createPickup(enemy.camp.x + 16, enemy.camp.z, 'health');
+    toast(enemy.camp.name + ' CLEARED', 'good', 'Resupply dropped at the camp');
     sfx('unlock');
   }
   updateObjectives();
@@ -1895,7 +1996,7 @@ function damagePlayer(amount, source) {
 }
 function respawn() {
   exitVehicle();
-  player.pos.set(SPAWN.x, SPAWN.y + 1.7, SPAWN.z);
+  player.pos.set(SPAWN.x, SPAWN.y + EYE_HEIGHT, SPAWN.z);
   player.health = 100; player.ammo = Math.max(player.ammo, MAG_SIZE);
   player.vel.set(0, 0, 0);
   toast('RESPAWNED AT THE BEACH', 'bad', 'Progress kept');
@@ -1918,20 +2019,43 @@ function updateEnemies(dt) {
     if (d < enemy.aggro && dy < 260 && player.health > 0) {
       const dir = vec(player.pos.x - p.x, 0, player.pos.z - p.z).normalize();
       if (enemy.kind === 'boar') {
-        if (d > 17) move = dir;
-        speed *= 1.45;
         enemy.attack -= dt;
-        if (d < 23 && dy < 30 && enemy.attack <= 0) { enemy.attack = 1.15; damagePlayer(15, 'boar'); spawnDust(player.pos, 0x8a3d32, 3); }
+        if (enemy.charge > 0) {
+          enemy.charge -= dt;
+          move = enemy.chargeDir || dir;
+          speed *= 2.2;
+          if (rng() < dt * 10) spawnDust(p, 0x6a5741, 2);
+          if (d < 16 && dy < 30 && enemy.attack <= 0) {
+            enemy.attack = 1.6; enemy.charge = 0;
+            damagePlayer(18, 'boar'); spawnDust(player.pos, 0x8a3d32, 4);
+          }
+        } else if (d < 52 && d > 12 && dy < 30 && enemy.attack <= 0 && hasLineOfSight(p.clone().add(vec(0, 8, 0)), player.pos)) {
+          // Short telegraph before the charge gives players time to side-step.
+          enemy.charge = 0.7; enemy.chargeDir = dir.clone(); enemy.attack = 1.7;
+          spawnDust(p, 0x6a5741, 5);
+          showHint('BOAR CHARGING — STEP ASIDE', 0.9, true);
+        } else {
+          if (d > 17) move = dir;
+          speed *= 1.35;
+          if (d < 20 && dy < 30 && enemy.attack <= 0) {
+            enemy.attack = 1.3; damagePlayer(12, 'boar'); spawnDust(player.pos, 0x8a3d32, 3);
+          }
+        }
       } else {
-        if (d > 105) move = dir;
+        if (rng() < dt * 0.22) enemy.strafe *= -1;
+        const side = vec(-dir.z, 0, dir.x).multiplyScalar(enemy.strafe);
+        if (d > 105) move = dir.clone().addScaledVector(side, 0.34).normalize();
+        else if (d < 70) move = side;
         enemy.attack -= dt;
         if (d < 400 && dy < 180 && enemy.attack <= 0) {
           enemy.attack = rnd(4.2, 2.8);
-          const from = p.clone().add(vec(0, 30, 0));
+          const from = p.clone().add(vec(0, 18, 0));
           const to = player.pos.clone().add(vec(rnd(12, -12), rnd(6, -10), rnd(12, -12)));
           if (hasLineOfSight(from, to)) {
             spawnTracer(from, to, 0xff9c5a);
-            if (rng() < clamp(0.55 - d / 900, 0.12, 0.55)) damagePlayer(8, 'smuggler');
+            const dodge = Math.hypot(player.vel.x, player.vel.z) > 20 ? 0.68 : 1;
+            const focus = player.aiming && settings.aim ? 1.12 : 1;
+            if (rng() < clamp((0.55 - d / 900) * dodge * focus, 0.08, 0.6)) damagePlayer(8, 'smuggler');
           }
         }
       }
@@ -2071,6 +2195,7 @@ function clearMouseState() {
   dragLook = false;
   dragMoved = false;
   mouseButton = -1;
+  player.aiming = false;
 }
 function showScreen(name) {
   $('menu').classList.toggle('hidden', name !== 'menu');
@@ -2124,17 +2249,19 @@ function openPanel(type, from) {
   gameState = 'panel';
   releaseLock();
   showScreen('panel');
-  $('panelTitle').textContent = type === 'settings' ? 'SETTINGS' : type === 'help' ? 'HOW TO PLAY' : 'GARAGE';
+  $('panelTitle').textContent = type === 'settings' ? 'SETTINGS' : type === 'help' ? 'HOW TO PLAY' : type === 'outfit' ? 'OUTFIT' : 'GARAGE';
   $('panelCard').className = 'panel wide';
   if (type === 'settings') renderSettings();
   else if (type === 'help') renderHelp();
+  else if (type === 'outfit') renderOutfit();
   else renderGarage();
 }
 function resetWorld() {
   exitVehicle();
   player.mode = 'foot';
-  player.pos.set(SPAWN.x, SPAWN.y + 1.7, SPAWN.z);
+  player.pos.set(SPAWN.x, SPAWN.y + EYE_HEIGHT, SPAWN.z);
   player.vel.set(0, 0, 0);
+  player.aiming = false;
   player.yaw = Math.atan2(SPAWN.x, SPAWN.z);
   player.pitch = -0.04;
   player.health = 100; player.ammo = MAG_SIZE; player.reserve = 180;
@@ -2146,6 +2273,7 @@ function resetWorld() {
     e.dead = false; e.hp = e.maxHp; e.deathTimer = 0; e.aggro = e.kind === 'boar' ? 190 : 430;
     e.group.visible = true; e.group.position.copy(e.home); e.group.rotation.set(0, rnd(TAU), 0);
     e.target = null; e.wander = rnd(4); e.attack = rnd(3);
+    e.charge = 0; e.chargeDir = null; e.strafe = rng() < 0.5 ? -1 : 1;
   }
   for (const b of barrels) { b.exploded = false; b.group.visible = true; }
   for (const p of pickups) { p.collected = false; p.group.visible = true; }
@@ -2222,7 +2350,8 @@ function renderSettings() {
       settingRow('Invert vertical look', 'Flip mouse Y axis', toggleControl('invertY'), settings.invertY ? 'ON' : 'OFF');
   } else if (settingsTab === 'Control') {
     rows = settingRow('Mouse sensitivity', 'Aim and look speed', rangeControl('sensitivity', 30, 200, 5, settings.sensitivity), settings.sensitivity + '%') +
-      '<div class="card"><h4>ON FOOT</h4><p>WASD move · SHIFT sprint · SPACE jump · hold LMB to fire · R reload · B buggy · G glider · F floatplane<br>No pointer lock? Drag with LMB or RMB to look; a drag will not fire.</p></div>' +
+      settingRow('Precision aim', 'Hold RMB to steady the camera', toggleControl('aim'), settings.aim ? 'ON' : 'OFF') +
+      '<div class="card"><h4>ON FOOT</h4><p>WASD move · SHIFT sprint · SPACE jump · hold RMB to aim · hold LMB to fire · R reload · B buggy · G glider · F floatplane<br>No pointer lock? Drag with LMB or RMB to look; a drag will not fire.</p></div>' +
       '<div class="card" style="margin-top:10px"><h4>IN VEHICLES</h4><p>WASD drive / steer / bank · ARROW UP/DOWN pitch plane · SHIFT boost · SPACE brake · E exit</p></div>';
   } else if (settingsTab === 'Graphics') {
     rows = settingRow('Quality preset', 'Scales resolution, shadows and detail', segControl('quality', ['Low', 'Medium', 'High', 'Epic', 'Cinematic']), settings.quality) +
@@ -2259,10 +2388,20 @@ function renderHelp() {
     <h3 style="margin-top:18px">Controls</h3>
     <div class="key-grid">
       <div><span>Move</span><kbd>W A S D</kbd></div><div><span>Sprint / boost</span><kbd>SHIFT</kbd></div><div><span>Jump / brake</span><kbd>SPACE</kbd></div>
-      <div><span>Fire (hold)</span><kbd>LMB</kbd></div><div><span>Look without lock</span><kbd>Drag LMB / RMB</kbd></div><div><span>Reload</span><kbd>R</kbd></div><div><span>Exit vehicle</span><kbd>E</kbd></div>
+      <div><span>Fire (hold)</span><kbd>LMB</kbd></div><div><span>Precision aim</span><kbd>RMB</kbd></div><div><span>Look without lock</span><kbd>Drag LMB / RMB</kbd></div><div><span>Reload</span><kbd>R</kbd></div><div><span>Exit vehicle</span><kbd>E</kbd></div>
       <div><span>Buggy</span><kbd>B</kbd></div><div><span>Glider</span><kbd>G</kbd></div><div><span>Floatplane</span><kbd>F</kbd></div>
       <div><span>Plane pitch</span><kbd>↑ climb · ↓ dive</kbd></div><div><span>Pause / menu</span><kbd>ESC</kbd></div><div><span>Quick quality</span><kbd>1 – 5</kbd></div>
     </div>`;
+}
+function renderOutfit() {
+  const cards = Object.entries(OUTFITS).map(([name, o]) => {
+    const swatches = [o.coat, o.shirt, o.hat, o.trouser].map((c) => '<i style="background:' + c + '"></i>').join('');
+    return '<button class="outfit-card ' + (settings.outfit === name ? 'on' : '') + '" data-outfit="' + name + '">' +
+      '<span class="swatches">' + swatches + '</span><b>' + name + '</b><small>' + o.desc + '</small></button>';
+  }).join('');
+  $('panelContent').innerHTML = '<p>Choose the explorer you take onto the island. Outfits are cosmetic and save automatically.</p>' +
+    '<div class="outfit-grid">' + cards + '</div>' +
+    '<div class="card" style="margin-top:14px"><h4>LOOK</h4><p>Every outfit uses the same fedora, satchel and whip silhouette. Change it here or from the pause menu — even mid-expedition.</p></div>';
 }
 function renderGarage() {
   $('panelContent').innerHTML = `
@@ -2349,7 +2488,9 @@ function updateHUD(dt) {
   setHudWidth('ammoBar', (player.ammo / MAG_SIZE * 100).toFixed(1) + '%');
   setHudText('ammoNum', player.ammo + ' / ' + player.reserve);
   setHudText('vehicleTag', player.mode === 'foot' ? 'ON FOOT' : player.mode.toUpperCase());
-  const status = player.mode === 'foot' ? 'WASD move · SHIFT sprint · LMB fire · R reload'
+  const crosshair = $('crosshair');
+  if (crosshair.classList.contains('aiming') !== (player.aiming && settings.aim)) crosshair.classList.toggle('aiming', player.aiming && settings.aim);
+  const status = player.mode === 'foot' ? 'WASD move · SHIFT sprint · RMB aim · LMB fire · R reload'
     : player.mode === 'buggy' ? 'WASD drive · SHIFT boost · SPACE brake · E exit'
     : player.mode === 'glider' ? 'W dive · S climb · A/D bank · E exit'
     : 'W throttle · ↑↓ pitch · A/D turn · E exit';
@@ -2429,6 +2570,14 @@ $('fullscreenBtn').addEventListener('click', () => {
   else document.exitFullscreen();
 });
 $('panelContent').addEventListener('click', (e) => {
+  const outfit = e.target.closest('[data-outfit]');
+  if (outfit) {
+    settings.outfit = outfit.dataset.outfit;
+    applyOutfit();
+    queueSaveSettings();
+    renderOutfit();
+    return;
+  }
   const tab = e.target.closest('[data-tab]');
   if (tab) { settingsTab = tab.dataset.tab; renderSettings(); return; }
   const tog = e.target.closest('[data-toggle]');
@@ -2517,9 +2666,11 @@ canvas.addEventListener('mousedown', (e) => {
   lastDragX = e.clientX; lastDragY = e.clientY;
   // Fire on the next frame, not here: a drag-to-look gesture must not shoot.
   if (e.button === 0) mouseFire = true;
+  else if (e.button === 2 && settings.aim && player.mode === 'foot') player.aiming = true;
 });
 window.addEventListener('mouseup', (e) => {
   if (e.button === 0) mouseFire = false;
+  if (e.button === 2) player.aiming = false;
   if (e.button === mouseButton || mouseButton === -1) {
     dragLook = false;
     dragMoved = false;

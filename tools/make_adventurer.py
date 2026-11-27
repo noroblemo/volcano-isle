@@ -40,25 +40,33 @@ def matrix_at(loc, scale=(1, 1, 1), rot=(0, 0, 0)):
 
 
 def add(part, kind, loc, scale=(1, 1, 1), rot=(0, 0, 0), **kw):
-    bm = part['bm']
-    m = matrix_at(loc, scale, rot)
+    """Add a softened primitive at world space, without touching earlier parts."""
+    tmp = bmesh.new()
     if kind == 'cube':
-        bmesh.ops.create_cube(bm, size=1, matrix=m)
+        bmesh.ops.create_cube(tmp, size=1)
+        bmesh.ops.bevel(tmp, geom=list(tmp.edges), offset=0.09, offset_type='OFFSET',
+                        segments=2, profile=0.5, affect='EDGES')
     elif kind == 'sphere':
-        bmesh.ops.create_icosphere(bm, subdivisions=1, radius=kw.get('r', 1), matrix=m)
+        bmesh.ops.create_icosphere(tmp, subdivisions=2, radius=kw.get('r', 1))
     elif kind == 'cylinder':
-        bmesh.ops.create_cone(bm, cap_ends=True, segments=12,
+        bmesh.ops.create_cone(tmp, cap_ends=True, segments=16,
                               radius1=kw.get('r', 1), radius2=kw.get('r', 1),
-                              depth=kw.get('depth', 1), matrix=m)
+                              depth=kw.get('depth', 1))
     elif kind == 'cone':
-        bmesh.ops.create_cone(bm, cap_ends=True, segments=10,
+        bmesh.ops.create_cone(tmp, cap_ends=True, segments=14,
                               radius1=kw.get('r', 1), radius2=0.0,
-                              depth=kw.get('depth', 1), matrix=m)
+                              depth=kw.get('depth', 1))
     elif kind == 'torus':
-        bmesh.ops.create_torus(bm, major_radius=kw.get('R', 4), minor_radius=kw.get('r', 0.7),
-                               major_segments=14, minor_segments=5, matrix=m)
+        bmesh.ops.create_torus(tmp, major_radius=kw.get('R', 4), minor_radius=kw.get('r', 0.7),
+                               major_segments=20, minor_segments=7)
     else:
         raise ValueError(kind)
+    bmesh.ops.transform(tmp, matrix=matrix_at(loc, scale, rot), verts=list(tmp.verts))
+    mesh = bpy.data.meshes.new('_primitive_tmp')
+    tmp.to_mesh(mesh)
+    part['bm'].from_mesh(mesh)
+    bpy.data.meshes.remove(mesh)
+    tmp.free()
 
 
 # Body: Blender is Z-up, character faces +Y. Blender -> Three is (x, z, -y).
@@ -140,6 +148,8 @@ bpy.ops.object.delete(use_global=False)
 for p in parts:
     mesh = bpy.data.meshes.new(p['name'])
     p['bm'].to_mesh(mesh)
+    for face in mesh.polygons:
+        face.use_smooth = True
     obj = bpy.data.objects.new(p['name'], mesh)
     bpy.context.collection.objects.link(obj)
     mat = bpy.data.materials.new(name=p['name'] + '_mat')
