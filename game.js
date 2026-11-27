@@ -719,11 +719,12 @@ const pickups = [];
 const hitTargets = [];
 const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
 const SPAWN = { x: 3400, z: 700, y: islandHeight(3400, 700) + 2 };
+const MAG_SIZE = 30;
 
 const player = {
   mode: 'foot', pos: vec(SPAWN.x, SPAWN.y + 1.7, SPAWN.z),
   vel: vec(0, 0, 0), yaw: Math.atan2(SPAWN.x, SPAWN.z), pitch: -0.04,
-  health: 100, ammo: 120, reserve: 300, grounded: true, invuln: 0,
+  health: 100, ammo: MAG_SIZE, reserve: 180, grounded: true, invuln: 0,
   speed: 0, throttle: 0, bank: 0, airPitch: 0,
   gliderUnlocked: false, planeUnlocked: false, finalComplete: false,
   glideDistance: 0, planeDistance: 0, kills: 0, wildlifeKills: 0,
@@ -1293,10 +1294,11 @@ function enterVehicle(mode) {
     if (!player.planeUnlocked) { showHint('Glide 500 m to unlock the floatplane'); return; }
     const g = vehicles.plane.group;
     const px = player.pos.x + f.x * 130, pz = player.pos.z + f.z * 130;
-    g.position.set(px, Math.max(groundHeight(px, pz) + 12, player.pos.y + 8, 7), pz);
+    // Launch already flying: a cold taxi stall made the final objective look broken.
+    g.position.set(px, Math.max(groundHeight(px, pz) + 45, player.pos.y + 30, 45), pz);
     g.rotation.set(0, player.yaw, 0);
     vehicles.plane.deployed = true;
-    player.speed = 0; player.throttle = 0; player.airPitch = 0;
+    player.speed = 74; player.throttle = 1; player.airPitch = 0;
   }
   player.mode = mode;
   player.vel.set(0, 0, 0);
@@ -1324,7 +1326,7 @@ function updatePlayer(dt) {
   if (player.reloadTimer > 0) {
     player.reloadTimer -= dt;
     if (player.reloadTimer <= 0) {
-      const need = 120 - player.ammo;
+      const need = MAG_SIZE - player.ammo;
       const take = Math.min(need, player.reserve);
       player.ammo += take; player.reserve -= take;
       toast('MAGAZINE READY', 'good');
@@ -1339,13 +1341,13 @@ function updatePlayer(dt) {
     const wish = f.clone().multiplyScalar(mz).add(r.clone().multiplyScalar(mx));
     if (wish.lengthSq() > 0) wish.normalize();
     const sprint = keys.ShiftLeft || keys.ShiftRight;
-    let speed = sprint ? 32 : 20;
-    if (groundHeight(player.pos.x, player.pos.z) < 4) speed *= 0.68;
+    let speed = sprint ? 22 : 14;
+    if (groundHeight(player.pos.x, player.pos.z) < 4) speed *= 0.7;
     const target = wish.multiplyScalar(speed);
     const k = 1 - Math.exp(-dt * 11);
     player.vel.x = lerp(player.vel.x, target.x, k);
     player.vel.z = lerp(player.vel.z, target.z, k);
-    if (keys.Space && player.grounded) { player.vel.y = 19; player.grounded = false; }
+    if (keys.Space && player.grounded) { player.vel.y = 18; player.grounded = false; }
     player.vel.y -= 52 * dt;
     player.pos.addScaledVector(player.vel, dt);
     const ground = Math.max(groundHeight(player.pos.x, player.pos.z), 0.5) + 1.7;
@@ -1364,7 +1366,7 @@ function updatePlayer(dt) {
     g.position.x += dir.x * player.speed * dt;
     g.position.z += dir.z * player.speed * dt;
     const gh = groundHeight(g.position.x, g.position.z);
-    if (gh < 3) { g.position.x -= dir.x * player.speed * dt * 0.8; g.position.z -= dir.z * player.speed * dt * 0.8; player.speed *= 0.9; }
+    if (gh < 3) { g.position.x -= dir.x * player.speed * dt; g.position.z -= dir.z * player.speed * dt; player.speed *= 0.82; }
     g.position.y = lerp(g.position.y, Math.max(gh, 2) + 1.5, 1 - Math.exp(-dt * 9));
     g.rotation.y = player.yaw;
     const n = terrainNormal(g.position.x, g.position.z);
@@ -1400,8 +1402,8 @@ function updatePlayer(dt) {
   } else if (player.mode === 'plane') {
     const g = vehicles.plane.group;
     const thr = keys.KeyW ? 1 : keys.KeyS ? -0.55 : 0;
-    player.throttle = lerp(player.throttle, thr < 0 ? 0 : thr, 1 - Math.exp(-dt * 2.4));
-    const liftReady = player.speed > 64;
+    player.throttle = lerp(player.throttle, thr < 0 ? 0 : thr, 1 - Math.exp(-dt * 1.4));
+    const liftReady = player.speed > 55;
     player.speed += (player.throttle * 44 - (liftReady ? 7 : 12) - (keys.Space ? 26 : 0)) * dt;
     player.speed = clamp(player.speed, 0, 185);
     const pitchInput = (keys.ArrowUp ? 1 : 0) + (keys.ArrowDown ? -1 : 0);
@@ -1415,12 +1417,15 @@ function updatePlayer(dt) {
     g.position.z += dir.z * player.speed * dt;
     const gh = groundHeight(g.position.x, g.position.z);
     if (liftReady) {
-      g.position.y += (Math.sin(player.airPitch) * player.speed + (player.speed - 64) * 0.20) * dt;
+      g.position.y += (Math.sin(player.airPitch) * player.speed + (player.speed - 55) * 0.18) * dt;
       if (g.position.y > 700) g.position.y = lerp(g.position.y, 700, dt * 0.4);
     } else {
       g.position.y = lerp(g.position.y, Math.max(gh, 0) + 4.5, 1 - Math.exp(-dt * 4));
     }
-    if (g.position.y < gh + 4.5) { g.position.y = gh + 4.5; player.speed *= Math.exp(-dt * 1.6); }
+    if (g.position.y < gh + 4.5) {
+      g.position.y = gh + 4.5;
+      if (player.throttle < 0.1) player.speed *= Math.exp(-dt * 1.6);
+    }
     g.rotation.set(liftReady ? player.airPitch : 0, player.yaw, player.bank, 'YXZ');
     vehicles.plane.prop.rotation.z += player.speed * dt * 0.9;
     if (liftReady && g.position.y > gh + 15) player.planeDistance += dist2(before, g.position);
@@ -1468,7 +1473,7 @@ function showHitmarker() {
   el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
 }
 function reload() {
-  if (player.mode !== 'foot' || player.reloadTimer > 0 || player.reserve <= 0 || player.ammo >= 120) return;
+  if (player.mode !== 'foot' || player.reloadTimer > 0 || player.reserve <= 0 || player.ammo >= MAG_SIZE) return;
   player.reloadTimer = 1.35;
   showHint('RELOADING', 1.35, true);
 }
@@ -1543,7 +1548,7 @@ function damagePlayer(amount, source) {
 function respawn() {
   exitVehicle();
   player.pos.set(SPAWN.x, SPAWN.y + 1.7, SPAWN.z);
-  player.health = 100; player.ammo = Math.max(player.ammo, 60);
+  player.health = 100; player.ammo = Math.max(player.ammo, MAG_SIZE);
   player.vel.set(0, 0, 0);
   toast('RESPAWNED AT THE BEACH', 'bad', 'Progress kept');
 }
@@ -1572,13 +1577,13 @@ function updateEnemies(dt) {
       } else {
         if (d > 105) move = dir;
         enemy.attack -= dt;
-        if (d < 470 && dy < 220 && enemy.attack <= 0) {
-          enemy.attack = rnd(3.1, 1.9);
+        if (d < 400 && dy < 180 && enemy.attack <= 0) {
+          enemy.attack = rnd(4.2, 2.8);
           const from = p.clone().add(vec(0, 30, 0));
-          const to = player.pos.clone().add(vec(rnd(16, -16), rnd(6, -10), rnd(16, -16)));
+          const to = player.pos.clone().add(vec(rnd(12, -12), rnd(6, -10), rnd(12, -12)));
           if (hasLineOfSight(from, to)) {
             spawnTracer(from, to, 0xff9c5a);
-            if (rng() < clamp(0.72 - d / 1200, 0.28, 0.72)) damagePlayer(8, 'smuggler');
+            if (rng() < clamp(0.55 - d / 900, 0.12, 0.55)) damagePlayer(8, 'smuggler');
           }
         }
       }
@@ -1685,6 +1690,10 @@ let hintLockUntil = 0;
 let hudTick = 0;
 let suppressLockPause = false;
 let dragLook = false;
+let dragMoved = false;
+let mouseFire = false;
+let mouseButton = -1;
+let pauseGuardUntil = 0;
 let lastDragX = 0, lastDragY = 0;
 
 function toast(text, type = '', sub = '') {
@@ -1704,6 +1713,12 @@ function showHint(text, duration = 2.4, priority = false) {
   hintTimer = duration;
   if (priority) hintLockUntil = performance.now() + duration * 1000;
 }
+function clearMouseState() {
+  mouseFire = false;
+  dragLook = false;
+  dragMoved = false;
+  mouseButton = -1;
+}
 function showScreen(name) {
   $('menu').classList.toggle('hidden', name !== 'menu');
   $('panelScreen').classList.toggle('hidden', name !== 'panel');
@@ -1717,31 +1732,38 @@ function requestLock() {
   if (gameState !== 'playing' || document.pointerLockElement === canvas) return;
   try {
     const p = canvas.requestPointerLock();
-    if (p && p.catch) p.catch(() => showHint('POINTER LOCK UNAVAILABLE — HOLD LMB AND DRAG TO LOOK', 4.5, true));
+    if (p && p.catch) p.catch(() => showHint('POINTER LOCK UNAVAILABLE — DRAG LMB OR RMB TO LOOK', 4.5, true));
   } catch (e) {
-    showHint('POINTER LOCK UNAVAILABLE — HOLD LMB AND DRAG TO LOOK', 4.5, true);
+    showHint('POINTER LOCK UNAVAILABLE — DRAG LMB OR RMB TO LOOK', 4.5, true);
   }
 }
 function releaseLock() {
   suppressLockPause = true;
-  dragLook = false;
+  clearMouseState();
   if (document.pointerLockElement) document.exitPointerLock();
   else suppressLockPause = false;
 }
 function openPause() {
   if (gameState !== 'playing') return;
   gameState = 'paused';
+  // Esc can both exit pointer lock and reach keydown in some browsers.
+  // Ignore an immediate second Esc so the pause menu does not vanish.
+  pauseGuardUntil = performance.now() + 350;
+  clearMouseState();
   releaseLock();
   showScreen('paused');
 }
 function resume() {
   gameState = 'playing';
+  pauseGuardUntil = 0;
   showScreen('playing');
   requestLock();
 }
 function closePanel() {
   gameState = panelReturn;
+  pauseGuardUntil = 0;
   showScreen(panelReturn);
+  clearMouseState();
   if (panelReturn === 'playing') requestLock();
 }
 function openPanel(type, from) {
@@ -1762,7 +1784,7 @@ function resetWorld() {
   player.vel.set(0, 0, 0);
   player.yaw = Math.atan2(SPAWN.x, SPAWN.z);
   player.pitch = -0.04;
-  player.health = 100; player.ammo = 120; player.reserve = 300;
+  player.health = 100; player.ammo = MAG_SIZE; player.reserve = 180;
   player.speed = 0; player.throttle = 0; player.bank = 0; player.airPitch = 0;
   player.gliderUnlocked = false; player.planeUnlocked = false; player.finalComplete = false;
   player.glideDistance = 0; player.planeDistance = 0; player.kills = 0; player.wildlifeKills = 0;
@@ -1845,7 +1867,7 @@ function renderSettings() {
       settingRow('Invert vertical look', 'Flip mouse Y axis', toggleControl('invertY'), settings.invertY ? 'ON' : 'OFF');
   } else if (settingsTab === 'Control') {
     rows = settingRow('Mouse sensitivity', 'Aim and look speed', rangeControl('sensitivity', 30, 200, 5, settings.sensitivity), settings.sensitivity + '%') +
-      '<div class="card"><h4>ON FOOT</h4><p>WASD move · SHIFT sprint · SPACE jump · LMB fire · R reload · B buggy · G glider · F floatplane<br>If pointer lock is unavailable, hold LMB and drag to look.</p></div>' +
+      '<div class="card"><h4>ON FOOT</h4><p>WASD move · SHIFT sprint · SPACE jump · hold LMB to fire · R reload · B buggy · G glider · F floatplane<br>No pointer lock? Drag with LMB or RMB to look; a drag will not fire.</p></div>' +
       '<div class="card" style="margin-top:10px"><h4>IN VEHICLES</h4><p>WASD drive / steer / bank · ARROW UP/DOWN pitch plane · SHIFT boost · SPACE brake · E exit</p></div>';
   } else if (settingsTab === 'Graphics') {
     rows = settingRow('Quality preset', 'Scales resolution, shadows and detail', segControl('quality', ['Low', 'Medium', 'High', 'Epic', 'Cinematic']), settings.quality) +
@@ -1882,7 +1904,7 @@ function renderHelp() {
     <h3 style="margin-top:18px">Controls</h3>
     <div class="key-grid">
       <div><span>Move</span><kbd>W A S D</kbd></div><div><span>Sprint / boost</span><kbd>SHIFT</kbd></div><div><span>Jump / brake</span><kbd>SPACE</kbd></div>
-      <div><span>Fire</span><kbd>LMB</kbd></div><div><span>Reload</span><kbd>R</kbd></div><div><span>Exit vehicle</span><kbd>E</kbd></div>
+      <div><span>Fire (hold)</span><kbd>LMB</kbd></div><div><span>Look without lock</span><kbd>Drag LMB / RMB</kbd></div><div><span>Reload</span><kbd>R</kbd></div><div><span>Exit vehicle</span><kbd>E</kbd></div>
       <div><span>Buggy</span><kbd>B</kbd></div><div><span>Glider</span><kbd>G</kbd></div><div><span>Floatplane</span><kbd>F</kbd></div>
       <div><span>Plane pitch</span><kbd>↑ climb · ↓ dive</kbd></div><div><span>Pause / menu</span><kbd>ESC</kbd></div><div><span>Quick quality</span><kbd>1 – 5</kbd></div>
     </div>`;
@@ -1939,8 +1961,14 @@ function contextualHint() {
     else if (player.gliderUnlocked) showHint('G — LAUNCH GLIDER · ' + Math.floor(player.glideDistance) + ' / 500 m', 0.5);
     else if (dist2(vehicles.buggy.group.position, player.pos) < 170) showHint('B — DRIVE THE BUGGY', 0.5);
   } else if (player.mode === 'buggy') showHint('WASD DRIVE · SHIFT BOOST · SPACE BRAKE · E EXIT', 0.5);
-  else if (player.mode === 'glider') showHint('W DIVE · S CLIMB · A/D BANK · E EXIT', 0.5);
-  else showHint('W THROTTLE · ↑↓ PITCH · A/D TURN · E EXIT', 0.5);
+  else if (player.mode === 'glider') {
+    const g = vehicles.glider.group;
+    const gh = groundHeight(g.position.x, g.position.z);
+    showHint(g.position.y < gh + 25 ? 'CLIMB — DISTANCE COUNTS IN THE AIR · S CLIMB' : 'W DIVE · S CLIMB · A/D BANK · E EXIT', 0.5);
+  } else {
+    const g = vehicles.plane.group;
+    showHint(player.speed < 55 ? 'W THROTTLE TO TAKE OFF · ↑↓ PITCH · E EXIT' : '↑ CLIMB · ↓ DIVE · A/D TURN · E EXIT', 0.5);
+  }
 }
 function updateHUD(dt) {
   hudTick += dt;
@@ -1951,7 +1979,7 @@ function updateHUD(dt) {
   $('fps').textContent = Math.round(fpsSmooth) + ' FPS';
   $('healthBar').style.width = player.health + '%';
   $('healthNum').textContent = Math.max(0, Math.round(player.health));
-  $('ammoBar').style.width = (player.ammo / 120 * 100) + '%';
+  $('ammoBar').style.width = (player.ammo / MAG_SIZE * 100) + '%';
   $('ammoNum').textContent = player.ammo + ' / ' + player.reserve;
   $('vehicleTag').textContent = player.mode === 'foot' ? 'ON FOOT' : player.mode.toUpperCase();
   const status = player.mode === 'foot' ? 'WASD move · SHIFT sprint · LMB fire · R reload'
@@ -2045,7 +2073,7 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.code === 'Escape') {
     if (gameState === 'playing') openPause();
-    else if (gameState === 'paused') resume();
+    else if (gameState === 'paused') { if (performance.now() >= pauseGuardUntil) resume(); }
     else if (gameState === 'panel') closePanel();
     return;
   }
@@ -2066,38 +2094,55 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
-window.addEventListener('mousemove', (e) => {
-  if (gameState !== 'playing') return;
-  const locked = document.pointerLockElement === canvas;
-  if (!locked && !dragLook) return;
-  const dx = locked ? e.movementX : e.clientX - lastDragX;
-  const dy = locked ? e.movementY : e.clientY - lastDragY;
-  if (!locked) { lastDragX = e.clientX; lastDragY = e.clientY; }
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; clearMouseState(); });
+function applyLook(dx, dy) {
   const s = settings.sensitivity / 100;
   const lookScale = (player.mode === 'glider' || player.mode === 'plane') ? 0.0011 : 0.0021;
   player.yaw -= dx * lookScale * s;
   const inv = settings.invertY ? -1 : 1;
   if (player.mode === 'foot') player.pitch = clamp(player.pitch - dy * 0.0021 * s * inv, -1.35, 1.35);
+}
+window.addEventListener('mousemove', (e) => {
+  if (gameState !== 'playing') return;
+  const locked = document.pointerLockElement === canvas;
+  if (!locked) {
+    if (!dragLook) return;
+    const dx = e.clientX - lastDragX, dy = e.clientY - lastDragY;
+    if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
+    lastDragX = e.clientX; lastDragY = e.clientY;
+    applyLook(dx, dy);
+    return;
+  }
+  applyLook(e.movementX, e.movementY);
 });
 canvas.addEventListener('mousedown', (e) => {
   initAudio();
   if (gameState !== 'playing') return;
-  if (document.pointerLockElement !== canvas) {
-    requestLock();
-    dragLook = true;
-    lastDragX = e.clientX; lastDragY = e.clientY;
-  }
-  if (e.button === 0) shoot();
+  if (document.pointerLockElement !== canvas) requestLock();
+  dragLook = true;
+  dragMoved = false;
+  mouseButton = e.button;
+  lastDragX = e.clientX; lastDragY = e.clientY;
+  // Fire on the next frame, not here: a drag-to-look gesture must not shoot.
+  if (e.button === 0) mouseFire = true;
 });
-window.addEventListener('mouseup', () => { dragLook = false; });
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 0) mouseFire = false;
+  if (e.button === mouseButton || mouseButton === -1) {
+    dragLook = false;
+    dragMoved = false;
+    mouseButton = -1;
+  }
+});
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === canvas) {
     suppressLockPause = false;
     dragLook = false;
+    dragMoved = false;
     return;
   }
+  clearMouseState();
   if (!document.pointerLockElement && gameState === 'playing' && !suppressLockPause) openPause();
   suppressLockPause = false;
 });
@@ -2121,6 +2166,7 @@ function animate(now) {
     updateParticles(dt);
     updateEnvironment(dt);
     updateCamera(dt);
+    if (mouseFire && !dragMoved && player.mode === 'foot') shoot();
     updateHUD(dt);
   } else {
     updateParticles(dt * 0.35);
