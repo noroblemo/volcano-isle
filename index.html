@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Volcano Isle — 3D Browser Game</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
 <div id="app">
@@ -13,7 +13,7 @@
   <div id="vignette"></div>
   <div id="damageFlash"></div>
   <div id="crosshair" class="hidden"><span></span><span></span><span></span><span></span></div>
-  <div id="hitmarker" class="hidden">×</div>
+  <div id="hitmarker">×</div>
 
   <div id="hud" class="hidden">
     <div class="hud-top-left">
@@ -45,7 +45,7 @@
     <div id="finalBanner" class="final-banner hidden">
       <span>EXPEDITION COMPLETE</span>
       <strong>THE ARCHIPELAGO IS YOURS</strong>
-      <small>Press ESC for settings · Keep flying</small>
+      <small>Press ESC for the menu · Keep flying</small>
     </div>
   </div>
 
@@ -68,6 +68,7 @@
       <button id="fullscreenBtn" class="ghost-btn">FULL SCREEN</button>
       <span>LOCAL SAVE · NO ACCOUNT · NO DOWNLOAD</span>
     </div>
+    <div id="touchNotice" class="touch-notice hidden">TOUCH-ONLY DEVICE DETECTED — KEYBOARD + MOUSE ARE REQUIRED TO PLAY</div>
   </section>
 
   <section id="panelScreen" class="screen center-screen hidden">
@@ -107,6 +108,6 @@
 </div>
 
 <script src="vendor/three.min.js"></script>
-<script src="game.js"></script>
+<script src="game.js?v=5"></script>
 </body>
 </html>

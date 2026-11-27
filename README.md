@@ -29,20 +29,20 @@ Press **1–5** in game for quick quality presets. **Auto quality** lowers rende
 | `WASD` | Move / drive / steer / bank |
 | `Shift` | Sprint / boost |
 | `Space` | Jump / brake |
-| `LMB` | Fire |
+| `LMB` | Fire (hold and drag to look if pointer lock is unavailable) |
 | `R` | Reload |
-| `B` | Buggy |
+| `B` | Buggy (called to your position) |
 | `G` | Glider (after camps are cleared) |
 | `F` | Floatplane (after a 500 m glide) |
-| `Arrow Up / Down` | Plane pitch |
+| `Arrow Up / Down` | Plane pitch (up climbs, down dives) |
 | `E` | Exit vehicle |
 | `Esc` | Pause / settings menu |
 
 ## The run
 
 1. Clear the three red smuggler camps. Shoot the yellow-striped red barrels for chain explosions.
-2. Press **G** to launch the glider. Fly **500 m** to unlock the final sequence.
-3. Press **F** to launch the floatplane. Fly **2 km** to complete the expedition, then keep exploring.
+2. Press **G** to launch the glider. Fly **500 m** of actual airborne distance to unlock the final sequence.
+3. Press **F** to launch the floatplane. Fly **2 km** with the plane airborne to complete the expedition, then keep exploring.
 
 ## World
 

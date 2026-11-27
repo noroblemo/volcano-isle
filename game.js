@@ -68,7 +68,7 @@ function islandHeight(x, z) {
   let h = coast + ridges + spine + cone;
   const crater = Math.hypot(x, z) / 360;
   if (crater < 1) h -= 530 * Math.pow(1 - crater, 1.35);
-  if (crater < 0.73) h = Math.min(h, LAKE_LEVEL - 14 + fbm(x * 0.004, z * 0.004, 3) * 16);
+  if (crater < 0.73) h = Math.min(h, LAKE_LEVEL - 22 + fbm(x * 0.004, z * 0.004, 3) * 10);
   h += 46 * (fbm(x * 0.0031, z * 0.0031, 3) - 0.5) * Math.max(0, 1 - r * 0.6);
   h = flatTo(h, x, z, AIRFIELD.x, AIRFIELD.z, 420, AIRFIELD.y);
   for (const c of CAMP_DEFS) h = flatTo(h, x, z, c.x, c.z, 170, c.y);
@@ -78,11 +78,13 @@ function islandHeight(x, z) {
   }
   return h;
 }
+const CRATER_HEIGHT = islandHeight(0, 0);
+const normalScratch = new THREE.Vector3();
 function terrainNormal(x, z) {
   const d = 12;
-  const hL = islandHeight(x - d, z), hR = islandHeight(x + d, z);
-  const hD = islandHeight(x, z - d), hU = islandHeight(x, z + d);
-  return new THREE.Vector3(hL - hR, 2 * d, hD - hU).normalize();
+  const hL = groundHeight(x - d, z), hR = groundHeight(x + d, z);
+  const hD = groundHeight(x, z - d), hU = groundHeight(x, z + d);
+  return normalScratch.set(hL - hR, 2 * d, hD - hU).normalize();
 }
 
 /* ---------- settings ---------- */
@@ -99,24 +101,55 @@ const QUALITY = {
   Epic:     { pixel: 1.20, shadow: 2048, fog: 0.000044, veg: 100, particles: 100 },
   Cinematic:{ pixel: 1.35, shadow: 2048, fog: 0.000036, veg: 100, particles: 100 }
 };
+const SETTING_BOUNDS = {
+  renderScale: [50, 120], vegetation: [0, 100], particles: [0, 100],
+  drawDistance: [3000, 30000], fov: [60, 100], followDistance: [50, 180],
+  shake: [0, 150], sensitivity: [30, 200], master: [0, 100], sfx: [0, 100],
+  wind: [0, 100], dayLength: [90, 900]
+};
 function loadSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem('volcano-isle-settings') || '{}');
-    return Object.assign({}, DEFAULT_SETTINGS, raw);
+    const out = Object.assign({}, DEFAULT_SETTINGS, raw);
+    if (!QUALITY[out.quality]) out.quality = DEFAULT_SETTINGS.quality;
+    for (const [key, bounds] of Object.entries(SETTING_BOUNDS)) {
+      const v = Number(out[key]);
+      out[key] = Number.isFinite(v) ? clamp(v, bounds[0], bounds[1]) : DEFAULT_SETTINGS[key];
+    }
+    for (const key of ['shadows', 'rain', 'autoQuality', 'invertY', 'liveWorld', 'hints']) {
+      out[key] = typeof raw[key] === 'boolean' ? raw[key] : DEFAULT_SETTINGS[key];
+    }
+    return out;
   } catch (e) { return Object.assign({}, DEFAULT_SETTINGS); }
 }
 const settings = loadSettings();
 function saveSettings() {
   try { localStorage.setItem('volcano-isle-settings', JSON.stringify(settings)); } catch (e) {}
 }
+let saveTimer = 0;
+function queueSaveSettings() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveSettings, 400);
+}
 function applySettings() {
   const q = QUALITY[settings.quality] || QUALITY.High;
   const ratio = clamp((window.devicePixelRatio || 1) * q.pixel * settings.renderScale / 100, 0.45, 2);
   renderer.setPixelRatio(ratio);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
-  renderer.shadowMap.enabled = settings.shadows && settings.quality !== 'Low';
-  sun.castShadow = renderer.shadowMap.enabled;
-  sun.shadow.mapSize.set(q.shadow, q.shadow);
+  const shadowsOn = settings.shadows && settings.quality !== 'Low';
+  if (renderer.shadowMap.enabled !== shadowsOn) {
+    renderer.shadowMap.enabled = shadowsOn;
+    scene.traverse((o) => {
+      if (!o.material) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) m.needsUpdate = true;
+    });
+  }
+  sun.castShadow = shadowsOn;
+  if (sun.shadow.mapSize.x !== q.shadow) {
+    sun.shadow.mapSize.set(q.shadow, q.shadow);
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  }
   camera.fov = settings.fov;
   camera.updateProjectionMatrix();
   const fogTarget = q.fog * (15000 / clamp(settings.drawDistance, 3000, 30000));
@@ -135,12 +168,20 @@ function applySettings() {
     audio.windGain.gain.value = settings.wind / 100 * 0.18;
   }
   $('qualityTag').textContent = settings.quality.toUpperCase();
-  saveSettings();
+  queueSaveSettings();
 }
 
 /* ---------- renderer / scene ---------- */
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+} catch (err) {
+  const detail = $('loadingDetail');
+  if (detail) detail.textContent = 'WEBGL UNAVAILABLE — ENABLE HARDWARE ACCELERATION OR TRY A MODERN BROWSER';
+  console.error(err);
+  return;
+}
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
@@ -188,14 +229,42 @@ let rainPoints = null;
 
 /* ---------- terrain ---------- */
 let terrain = null;
+let terrainField = null;
+// Collision samples the same mesh the player sees, so feet and wheels do not
+// float above (or sink into) the interpolated triangles on steep ridges.
+function groundHeight(x, z) {
+  if (!terrainField) return islandHeight(x, z);
+  const { min, cell, seg, heights } = terrainField;
+  const fx = clamp((x - min) / cell, 0, seg - 0.0001);
+  const fz = clamp((z - min) / cell, 0, seg - 0.0001);
+  const i = Math.floor(fx), j = Math.floor(fz);
+  const tx = fx - i, tz = fz - j;
+  const row = j * (seg + 1) + i;
+  const h00 = heights[row], h10 = heights[row + 1];
+  const h01 = heights[row + seg + 1], h11 = heights[row + seg + 2];
+  return lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), tz);
+}
 function buildTerrain() {
   const size = R * 2.45;
-  const seg = 176;
+  const seg = 288;
   const g = new THREE.PlaneGeometry(size, size, seg, seg);
   g.rotateX(-Math.PI / 2);
   const pos = g.attributes.position;
+
+  // Heights first, then derive normals from the mesh itself: avoids four
+  // extra islandHeight() evaluations per vertex and lets us afford more detail.
+  const heights = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const y = islandHeight(pos.getX(i), pos.getZ(i));
+    pos.setY(i, y);
+    heights[i] = y;
+  }
+  terrainField = { min: -size / 2, cell: size / seg, seg, heights };
+  g.computeVertexNormals();
+
   const colors = new Float32Array(pos.count * 3);
   const c = new THREE.Color();
+  const n = new THREE.Vector3();
   const sand = new THREE.Color(0xbfa77a);
   const grass = new THREE.Color(0x4b6b45);
   const forest = new THREE.Color(0x304c35);
@@ -204,10 +273,8 @@ function buildTerrain() {
   const hot = new THREE.Color(0x8a3d24);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
-    const y = islandHeight(x, z);
-    pos.setY(i, y);
-    const r = Math.hypot(x, z) / R;
-    const n = terrainNormal(x, z);
+    const y = pos.getY(i);
+    n.fromBufferAttribute(g.attributes.normal, i);
     const slope = 1 - n.y;
     const jitter = (fbm(x * 0.012, z * 0.012, 2) - 0.5) * 0.14;
     if (y < 8) c.copy(sand);
@@ -221,7 +288,6 @@ function buildTerrain() {
     colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  g.computeVertexNormals();
   terrain = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.97, metalness: 0 }));
   terrain.receiveShadow = true;
   terrain.castShadow = false;
@@ -240,7 +306,7 @@ function buildTerrain() {
 /* ---------- water ---------- */
 let waterMat = null;
 function buildWater() {
-  const geo = new THREE.PlaneGeometry(90000, 90000, 96, 96);
+  const geo = new THREE.PlaneGeometry(90000, 90000, 160, 160);
   geo.rotateX(-Math.PI / 2);
   waterMat = new THREE.ShaderMaterial({
     fog: true,
@@ -261,8 +327,9 @@ function buildWater() {
       #include <fog_pars_vertex>
       void main() {
         vec3 p = position;
-        float w = sin(p.x * 0.009 + uTime * 0.9) * cos(p.y * 0.011 - uTime * 0.7);
-        p.z += w * 5.0;
+        float w = sin(p.x * 0.0028 + uTime * 0.9) * cos(p.z * 0.0032 - uTime * 0.7)
+                + 0.35 * sin(p.x * 0.0061 - uTime * 1.3) * cos(p.z * 0.0053 + uTime * 1.1);
+        p.y += w * 6.0;
         vWave = w;
         vec4 wp = modelMatrix * vec4(p, 1.0);
         vWorld = wp.xyz;
@@ -357,7 +424,7 @@ function plantSpot(minR, maxR, minH, maxH) {
     const a = rnd(TAU);
     const rr = Math.sqrt(rnd(maxR * maxR, minR * minR));
     const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-    const h = islandHeight(x, z);
+    const h = groundHeight(x, z);
     if (validPlant(x, z, h, minH, maxH)) return { x, z, h };
   }
   return null;
@@ -434,7 +501,7 @@ function buildVegetation() {
   for (let i = 0; i < 720; i++) {
     const a = rnd(TAU), rr = Math.sqrt(rnd(R * R * 1.08, R * R * 0.08));
     const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-    const h = islandHeight(x, z);
+    const h = groundHeight(x, z);
     if (h < 6 || h > 1080) continue;
     dummy.position.set(x, h + rnd(1.5), z);
     dummy.rotation.set(rnd(TAU), rnd(TAU), rnd(TAU));
@@ -554,7 +621,7 @@ function buildDock() {
   const g = new THREE.Group();
   for (let i = 0; i < 22; i++) {
     const x = 3260 + i * 26;
-    const h = Math.max(islandHeight(x, 640), 3.2);
+    const h = Math.max(groundHeight(x, 640), 3.2);
     g.add(box(23, 1.5, 220, M.plank, x, h + 2, 640));
     if (i % 3 === 0) for (const z of [540, 740]) g.add(cylinder(2.2, 2.6, 22, M.wood, x, 1, z, 6));
   }
@@ -562,7 +629,7 @@ function buildDock() {
 }
 function buildRuin() {
   const g = new THREE.Group();
-  const x = -1050, z = 1680, y = islandHeight(x, z);
+  const x = -1050, z = 1680, y = groundHeight(x, z);
   for (const dx of [-26, 26]) {
     g.add(box(18, 74, 18, M.rock, x + dx, y + 37, z));
     g.add(box(22, 5, 22, M.darkRock, x + dx, y + 76, z));
@@ -579,7 +646,7 @@ function buildRuin() {
 }
 function buildShipwreck() {
   const g = new THREE.Group();
-  const x = 2380, z = 2740, y = Math.max(islandHeight(x, z), 3);
+  const x = 2380, z = 2740, y = Math.max(groundHeight(x, z), 3);
   const hull = box(150, 20, 38, M.wood, x, y + 5, z, 0.7);
   hull.rotation.z = 0.19; g.add(hull);
   g.add(box(110, 4, 32, M.darkRock, x, y + 14, z, 0.7));
@@ -591,7 +658,7 @@ function buildShipwreck() {
 function buildWatchtower() {
   const c = CAMP_DEFS[0];
   const g = new THREE.Group();
-  const y = islandHeight(c.x + 92, c.z + 76);
+  const y = groundHeight(c.x + 92, c.z + 76);
   for (const dx of [-13, 13]) for (const dz of [-13, 13]) g.add(box(5, 58, 5, M.wood, c.x + 92 + dx, y + 29, c.z + 76 + dz));
   g.add(box(42, 4, 42, M.plank, c.x + 92, y + 59, c.z + 76));
   g.add(box(46, 3, 46, M.wood, c.x + 92, y + 79, c.z + 76));
@@ -609,20 +676,20 @@ function makeBeacon(color) {
 function buildCamps() {
   CAMP_DEFS.forEach((def, index) => {
     const c = Object.assign({}, def, { index, enemies: [], barrels: [], cleared: false });
-    const y = islandHeight(c.x, c.z);
+    const y = groundHeight(c.x, c.z);
     const g = new THREE.Group();
     for (const [dx, dz, rot] of [[-48, 20, 0.35], [44, -18, -0.5], [10, 62, 0.1]]) {
       const tent = new THREE.Mesh(new THREE.ConeGeometry(30, 28, 4), index === 2 ? M.darkRock : M.cloth);
-      tent.position.set(c.x + dx, islandHeight(c.x + dx, c.z + dz) + 14, c.z + dz);
+      tent.position.set(c.x + dx, groundHeight(c.x + dx, c.z + dz) + 14, c.z + dz);
       tent.rotation.y = rot + Math.PI / 4;
       tent.castShadow = true;
       g.add(tent);
     }
     for (let i = 0; i < 5; i++) {
       const dx = rnd(70, -70), dz = rnd(70, -70);
-      g.add(box(rnd(18, 10), rnd(14, 8), rnd(18, 10), M.wood, c.x + dx, islandHeight(c.x + dx, c.z + dz) + 5, c.z + dz, rnd(TAU)));
+      g.add(box(rnd(18, 10), rnd(14, 8), rnd(18, 10), M.wood, c.x + dx, groundHeight(c.x + dx, c.z + dz) + 5, c.z + dz, rnd(TAU)));
     }
-    const fx = c.x + 15, fz = c.z + 5, fy = islandHeight(fx, fz);
+    const fx = c.x + 15, fz = c.z + 5, fy = groundHeight(fx, fz);
     for (let i = 0; i < 5; i++) {
       const log = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 32, 5), M.wood);
       log.position.set(fx, fy + 3, fz); log.rotation.set(Math.PI / 2, 0, (i / 5) * Math.PI);
@@ -674,7 +741,7 @@ function addHitSphere(group, entity, y, radius, head) {
 }
 function createSmuggler(x, z, camp) {
   const g = new THREE.Group();
-  const y = islandHeight(x, z);
+  const y = groundHeight(x, z);
   g.position.set(x, y, z);
   const legs = [];
   for (const dx of [-4.5, 4.5]) {
@@ -704,7 +771,7 @@ function createSmuggler(x, z, camp) {
 }
 function createBoar(x, z) {
   const g = new THREE.Group();
-  const y = islandHeight(x, z);
+  const y = groundHeight(x, z);
   g.position.set(x, y, z);
   const body = new THREE.Mesh(new THREE.IcosahedronGeometry(9, 0), M.boar);
   body.scale.set(1.5, 0.85, 0.9); body.position.y = 12; body.castShadow = true; g.add(body);
@@ -731,7 +798,7 @@ function createBoar(x, z) {
 }
 function createBarrel(x, z, camp) {
   const g = new THREE.Group();
-  const y = islandHeight(x, z);
+  const y = groundHeight(x, z);
   g.position.set(x, y, z);
   const body = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 13, 10), M.barrel);
   body.position.y = 6.5; body.castShadow = true; g.add(body);
@@ -747,7 +814,7 @@ function createBarrel(x, z, camp) {
 }
 function createPickup(x, z, type) {
   const g = new THREE.Group();
-  const y = islandHeight(x, z);
+  const y = groundHeight(x, z);
   g.position.set(x, y + 5, z);
   const mat = type === 'health' ? new THREE.MeshStandardMaterial({ color: 0x59d08a, emissive: 0x1c6b3b, emissiveIntensity: 0.7 })
                                 : new THREE.MeshStandardMaterial({ color: 0xffb14a, emissive: 0x8a4a10, emissiveIntensity: 0.6 });
@@ -835,7 +902,7 @@ function buildVehicles() {
   scene.add(plane);
   vehicles.plane = { group: plane, prop };
 
-  vehicles.buggy.group.position.set(SPAWN.x + 55, islandHeight(SPAWN.x + 55, SPAWN.z + 22), SPAWN.z + 22);
+  vehicles.buggy.group.position.set(SPAWN.x + 55, groundHeight(SPAWN.x + 55, SPAWN.z + 22), SPAWN.z + 22);
   vehicles.buggy.group.rotation.y = player.yaw;
 }
 function buildLivingWorld() {
@@ -860,7 +927,12 @@ function buildLivingWorld() {
 /* ---------- audio ---------- */
 const audio = { ctx: null, masterGain: null, sfxGain: null, windGain: null, wind: null, noise: null };
 function initAudio() {
-  if (audio.ctx) { if (audio.ctx.state === 'suspended') audio.ctx.resume(); return; }
+  if (audio.ctx) {
+    if (audio.ctx.state === 'suspended') {
+      try { const p = audio.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    }
+    return;
+  }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
   try {
@@ -925,6 +997,7 @@ const shockwaves = [];
 const pendingExplosions = [];
 const lavaBombs = [];
 const particleGeo = new THREE.IcosahedronGeometry(1, 0);
+const particlePool = [];
 const ringGeo = new THREE.RingGeometry(0.82, 1, 32);
 ringGeo.rotateX(-Math.PI / 2);
 let shakeAmount = 0;
@@ -932,9 +1005,11 @@ let shakeAmount = 0;
 function addShake(amount) { shakeAmount = Math.min(2.6, shakeAmount + amount); }
 function spawnParticle(pos, vel, life, size, color, gravity = 0, opacity = 1) {
   const max = Math.floor(520 * settings.particles / 100);
-  if (particles.length > max) return;
-  const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false });
-  const m = new THREE.Mesh(particleGeo, mat);
+  if (particles.length >= max) return;
+  const m = particlePool.pop() || new THREE.Mesh(particleGeo, new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+  m.material.color.set(color);
+  m.material.opacity = opacity;
+  m.visible = true;
   m.position.copy(pos); m.scale.setScalar(size);
   scene.add(m);
   particles.push({ mesh: m, vel: vel.clone(), life, maxLife: life, size, base: opacity, gravity });
@@ -971,7 +1046,7 @@ function spawnExplosionAt(pos, scale = 1) {
   const radius = 230 * scale;
   for (const enemy of enemies) {
     if (enemy.dead || enemy.group.position.distanceTo(pos) > radius) continue;
-    damageEnemy(enemy, 180 * scale * (1 - enemy.group.position.distanceTo(pos) / (radius * 1.5)), pos);
+    damageEnemy(enemy, 180 * scale * (1 - enemy.group.position.distanceTo(pos) / (radius * 1.5)));
   }
   for (const b of barrels) {
     if (!b.exploded && b.group.position.distanceTo(pos) < radius * 0.85) pendingExplosions.push({ t: rnd(0.28, 0.08), barrel: b });
@@ -987,7 +1062,7 @@ function updateParticles(dt) {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.life -= dt;
-    if (p.life <= 0) { scene.remove(p.mesh); p.mesh.material.dispose(); particles.splice(i, 1); continue; }
+    if (p.life <= 0) { scene.remove(p.mesh); particlePool.push(p.mesh); particles.splice(i, 1); continue; }
     p.vel.y -= p.gravity * dt;
     p.mesh.position.addScaledVector(p.vel, dt);
     const k = p.life / p.maxLife;
@@ -1041,7 +1116,7 @@ function createRain() {
 }
 function createClouds() {
   const geo = new THREE.IcosahedronGeometry(1, 1);
-  const mat = new THREE.MeshStandardMaterial({ color: 0xe8e8dc, roughness: 1, transparent: true, opacity: 0.72, flatShading: true });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xe8e8dc, roughness: 1, transparent: true, opacity: 0.72, depthWrite: false, flatShading: true });
   for (let i = 0; i < 36; i++) {
     const c = new THREE.Mesh(geo, mat);
     c.position.set(rnd(19000, -19000), rnd(3900, 2400), rnd(19000, -19000));
@@ -1052,7 +1127,7 @@ function createClouds() {
 }
 function spawnLavaBomb() {
   const a = rnd(TAU), speed = rnd(190, 90);
-  const p = vec(rnd(80, -80), islandHeight(0, 0) + 120, rnd(80, -80));
+  const p = vec(rnd(80, -80), CRATER_HEIGHT + 120, rnd(80, -80));
   const m = new THREE.Mesh(new THREE.IcosahedronGeometry(rnd(12, 7), 0), M.ember);
   m.position.copy(p); scene.add(m);
   lavaBombs.push({ mesh: m, vel: vec(Math.cos(a) * speed, rnd(320, 210), Math.sin(a) * speed), life: 9 });
@@ -1061,10 +1136,12 @@ function updateLavaBombs(dt) {
   for (let i = lavaBombs.length - 1; i >= 0; i--) {
     const b = lavaBombs[i];
     b.life -= dt; b.vel.y -= 115 * dt; b.mesh.position.addScaledVector(b.vel, dt);
-    const ground = islandHeight(b.mesh.position.x, b.mesh.position.z);
+    const ground = groundHeight(b.mesh.position.x, b.mesh.position.z);
     if (b.mesh.position.y <= ground || b.life <= 0) {
       spawnExplosionAt(vec(b.mesh.position.x, Math.max(ground, b.mesh.position.y), b.mesh.position.z), 0.75);
-      scene.remove(b.mesh); lavaBombs.splice(i, 1);
+      scene.remove(b.mesh);
+      b.mesh.geometry.dispose();
+      lavaBombs.splice(i, 1);
     }
   }
 }
@@ -1087,7 +1164,8 @@ function updateEnvironment(dt, inMenu = false) {
   skyMat.uniforms.uSunDir.value.copy(sunDir);
   skyMat.uniforms.uNight.value = 1 - dayFactor;
   skyMat.uniforms.uTop.value.copy(colA.copy(skyNightTop).lerp(skyDayTop, dayFactor));
-  skyMat.uniforms.uHorizon.value.copy(colA.copy(skyNightHorizon).lerp(skyDawnHorizon, 1 - Math.abs(elevation) * 2.2 < 0 ? 0 : 1));
+  const horizonGlow = 1 - smoothstep(0.02, 0.55, Math.abs(elevation));
+  skyMat.uniforms.uHorizon.value.copy(colA.copy(skyNightHorizon).lerp(skyDawnHorizon, horizonGlow));
   skyMat.uniforms.uHorizon.value.lerp(skyDayHorizon, smoothstep(0.18, 0.65, elevation));
   skyMat.uniforms.uBottom.value.copy(colA.set(0x050a0d).lerp(colB.set(0x244650), dayFactor));
   waterMat.uniforms.uDay.value = dayFactor;
@@ -1115,18 +1193,23 @@ function updateEnvironment(dt, inMenu = false) {
     weather.bolt -= dt;
     if (weather.bolt <= 0) { weather.bolt = rnd(12, 4); weather.flash = 1; sfx('thunder'); }
   }
-  if (!settings.rain) weather.target = 0;
+  if (!settings.rain) {
+    weather.target = 0;
+    if (weather.intensity < 0.02) weather.mode = 'clear';
+  }
 
   if (rainPoints) {
     rainPoints.position.copy(camera.position);
-    rainPoints.material.opacity = 0.55 * weather.intensity;
-    const arr = rainPoints.geometry.attributes.position.array;
-    const fall = (260 + weather.intensity * 320) * dt;
-    for (let i = 1; i < arr.length; i += 3) {
-      arr[i] -= fall;
-      if (arr[i] < -110) arr[i] += 320;
+    rainPoints.material.opacity = settings.rain ? 0.55 * weather.intensity : 0;
+    if (settings.rain && weather.intensity > 0.01) {
+      const arr = rainPoints.geometry.attributes.position.array;
+      const fall = (260 + weather.intensity * 320) * dt;
+      for (let i = 1; i < arr.length; i += 3) {
+        arr[i] -= fall;
+        if (arr[i] < -110) arr[i] += 320;
+      }
+      rainPoints.geometry.attributes.position.needsUpdate = true;
     }
-    rainPoints.geometry.attributes.position.needsUpdate = true;
   }
   for (const c of clouds) {
     c.position.x += c.userData.speed * dt * (1 + weather.intensity * 1.5);
@@ -1138,6 +1221,8 @@ function updateEnvironment(dt, inMenu = false) {
     if (f.flame) f.flame.scale.set(0.9 + 0.15 * Math.sin(f.phase * 1.7), 0.88 + 0.2 * Math.sin(f.phase), 0.9 + 0.15 * Math.cos(f.phase));
   }
   for (const b of birds) {
+    b.visible = settings.liveWorld;
+    if (!settings.liveWorld) continue;
     const u = b.userData; u.a += u.speed * dt;
     b.position.set(Math.cos(u.a) * u.r, u.y + Math.sin(u.a * 3) * 26, Math.sin(u.a) * u.r);
     b.rotation.y = -u.a + Math.PI / 2;
@@ -1145,10 +1230,12 @@ function updateEnvironment(dt, inMenu = false) {
     u.wings[1].rotation.z = -u.wings[0].rotation.z;
   }
   for (const s of lavaSmoke) {
+    s.visible = settings.liveWorld;
+    if (!settings.liveWorld) continue;
     const u = s.userData; u.t += dt * rnd(0.14, 0.07);
     if (u.t > 1) { u.t = 0; u.drift = rnd(TAU); }
     const spread = u.t * 190;
-    s.position.set(Math.cos(u.drift) * spread, islandHeight(0, 0) + 90 + u.t * 620, Math.sin(u.drift) * spread);
+    s.position.set(Math.cos(u.drift) * spread, CRATER_HEIGHT + 90 + u.t * 620, Math.sin(u.drift) * spread);
     s.scale.setScalar(0.7 + u.t * 3.1);
     s.material.opacity = 0.26 * (1 - u.t);
   }
@@ -1159,14 +1246,21 @@ function updateEnvironment(dt, inMenu = false) {
   }
   sunDisc.position.copy(target).addScaledVector(sunDir, 34000);
   moonDisc.position.copy(target).addScaledVector(sunDir, -34000);
-  sunDisc.visible = elevation > -0.08;
-  moonDisc.visible = elevation < 0.12;
-  skyMesh.position.copy(camera.position);
+  sunDisc.visible = elevation > 0.02;
+  moonDisc.visible = elevation < -0.02;
 }
 
 /* ---------- movement and vehicles ---------- */
 const keys = Object.create(null);
 const raycaster = new THREE.Raycaster();
+function hasLineOfSight(from, to) {
+  const dir = to.clone().sub(from);
+  const len = dir.length();
+  if (len < 2) return true;
+  raycaster.set(from, dir.divideScalar(len));
+  raycaster.far = len - 4;
+  return raycaster.intersectObject(terrain, false).length === 0;
+}
 const forwardFromYaw = (y) => vec(-Math.sin(y), 0, -Math.cos(y));
 const rightFromYaw = (y) => vec(Math.cos(y), 0, -Math.sin(y));
 let planeBeacon = null;
@@ -1184,14 +1278,14 @@ function enterVehicle(mode) {
   if (mode === 'buggy') {
     const g = vehicles.buggy.group;
     if (dist2(g.position, player.pos) > 170) {
-      g.position.set(player.pos.x + f.x * 16, islandHeight(player.pos.x + f.x * 16, player.pos.z + f.z * 16), player.pos.z + f.z * 16);
+      g.position.set(player.pos.x + f.x * 16, groundHeight(player.pos.x + f.x * 16, player.pos.z + f.z * 16), player.pos.z + f.z * 16);
     }
     g.rotation.y = player.yaw;
     player.speed = 0;
   } else if (mode === 'glider') {
     if (!player.gliderUnlocked) { showHint('Clear all three camps to unlock the glider'); return; }
     const g = vehicles.glider.group;
-    g.position.set(player.pos.x + f.x * 12, Math.max(player.pos.y + 105, islandHeight(player.pos.x, player.pos.z) + 105), player.pos.z + f.z * 12);
+    g.position.set(player.pos.x + f.x * 12, Math.max(player.pos.y + 105, groundHeight(player.pos.x, player.pos.z) + 105), player.pos.z + f.z * 12);
     g.rotation.set(0, player.yaw, 0);
     vehicles.glider.deployed = true;
     player.speed = 72; player.airPitch = -0.04;
@@ -1199,13 +1293,15 @@ function enterVehicle(mode) {
     if (!player.planeUnlocked) { showHint('Glide 500 m to unlock the floatplane'); return; }
     const g = vehicles.plane.group;
     const px = player.pos.x + f.x * 130, pz = player.pos.z + f.z * 130;
-    g.position.set(px, Math.max(islandHeight(px, pz) + 10, 7), pz);
+    g.position.set(px, Math.max(groundHeight(px, pz) + 12, player.pos.y + 8, 7), pz);
     g.rotation.set(0, player.yaw, 0);
     vehicles.plane.deployed = true;
     player.speed = 0; player.throttle = 0; player.airPitch = 0;
   }
   player.mode = mode;
   player.vel.set(0, 0, 0);
+  player.bank = 0;
+  player.grounded = false;
   setVehicleVisibility();
   toast(mode === 'buggy' ? 'BUGGY — WASD DRIVE · E EXIT' : mode === 'glider' ? 'GLIDER — W DIVE · S CLIMB · A/D BANK' : 'FLOATPLANE — W THROTTLE · ↑↓ PITCH · E EXIT', 'good');
 }
@@ -1214,9 +1310,10 @@ function exitVehicle() {
   const group = player.mode === 'buggy' ? vehicles.buggy.group : player.mode === 'glider' ? vehicles.glider.group : vehicles.plane.group;
   const r = rightFromYaw(player.yaw);
   const nx = group.position.x + r.x * 12, nz = group.position.z + r.z * 12;
-  player.pos.set(nx, Math.max(islandHeight(nx, nz) + 1.7, group.position.y + 2), nz);
+  player.pos.set(nx, Math.max(groundHeight(nx, nz) + 1.7, group.position.y + 2), nz);
   player.mode = 'foot';
   player.speed = 0; player.throttle = 0; player.vel.set(0, 0, 0);
+  player.bank = 0; player.airPitch = 0; player.grounded = false;
   setVehicleVisibility();
 }
 function updatePlayer(dt) {
@@ -1243,7 +1340,7 @@ function updatePlayer(dt) {
     if (wish.lengthSq() > 0) wish.normalize();
     const sprint = keys.ShiftLeft || keys.ShiftRight;
     let speed = sprint ? 32 : 20;
-    if (islandHeight(player.pos.x, player.pos.z) < 4) speed *= 0.68;
+    if (groundHeight(player.pos.x, player.pos.z) < 4) speed *= 0.68;
     const target = wish.multiplyScalar(speed);
     const k = 1 - Math.exp(-dt * 11);
     player.vel.x = lerp(player.vel.x, target.x, k);
@@ -1251,7 +1348,7 @@ function updatePlayer(dt) {
     if (keys.Space && player.grounded) { player.vel.y = 19; player.grounded = false; }
     player.vel.y -= 52 * dt;
     player.pos.addScaledVector(player.vel, dt);
-    const ground = islandHeight(player.pos.x, player.pos.z) + 1.7;
+    const ground = Math.max(groundHeight(player.pos.x, player.pos.z), 0.5) + 1.7;
     if (player.pos.y < ground) { player.pos.y = ground; player.vel.y = 0; player.grounded = true; }
   } else if (player.mode === 'buggy') {
     const g = vehicles.buggy.group;
@@ -1266,7 +1363,7 @@ function updatePlayer(dt) {
     const dir = forwardFromYaw(player.yaw);
     g.position.x += dir.x * player.speed * dt;
     g.position.z += dir.z * player.speed * dt;
-    const gh = islandHeight(g.position.x, g.position.z);
+    const gh = groundHeight(g.position.x, g.position.z);
     if (gh < 3) { g.position.x -= dir.x * player.speed * dt * 0.8; g.position.z -= dir.z * player.speed * dt * 0.8; player.speed *= 0.9; }
     g.position.y = lerp(g.position.y, Math.max(gh, 2) + 1.5, 1 - Math.exp(-dt * 9));
     g.rotation.y = player.yaw;
@@ -1283,7 +1380,7 @@ function updatePlayer(dt) {
     const boost = keys.ShiftLeft || keys.ShiftRight ? 1.35 : 1;
     player.speed = clamp(player.speed + dive * 26 * dt - 4.5 * dt + (boost - 1) * 26 * dt, 22, 125);
     player.airPitch = lerp(player.airPitch, dive ? -dive * 0.30 : 0, 1 - Math.exp(-dt * 3));
-    player.bank = lerp(player.bank, -bank * 0.55, 1 - Math.exp(-dt * 4));
+    player.bank = lerp(player.bank, bank * 0.55, 1 - Math.exp(-dt * 4));
     player.yaw += bank * dt * (0.30 + player.speed / 240);
     const dir = forwardFromYaw(player.yaw);
     const before = g.position.clone();
@@ -1291,8 +1388,8 @@ function updatePlayer(dt) {
     g.position.z += dir.z * player.speed * dt;
     g.position.y += (Math.sin(player.airPitch) * player.speed - 5.5) * dt;
     g.rotation.set(player.airPitch, player.yaw, player.bank, 'YXZ');
-    player.glideDistance += dist2(before, g.position);
-    const gh = islandHeight(g.position.x, g.position.z);
+    const gh = groundHeight(g.position.x, g.position.z);
+    if (g.position.y > gh + 18) player.glideDistance += dist2(before, g.position);
     if (g.position.y < gh + 4) {
       g.position.y = gh + 4;
       player.speed *= Math.exp(-dt * 2.2);
@@ -1307,17 +1404,16 @@ function updatePlayer(dt) {
     const liftReady = player.speed > 64;
     player.speed += (player.throttle * 44 - (liftReady ? 7 : 12) - (keys.Space ? 26 : 0)) * dt;
     player.speed = clamp(player.speed, 0, 185);
-    const pitchInput = (keys.ArrowUp ? -1 : 0) + (keys.ArrowDown ? 1 : 0);
+    const pitchInput = (keys.ArrowUp ? 1 : 0) + (keys.ArrowDown ? -1 : 0);
     const steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
     player.airPitch = lerp(player.airPitch, pitchInput * 0.26, 1 - Math.exp(-dt * 2.6));
-    player.bank = lerp(player.bank, -steer * 0.38, 1 - Math.exp(-dt * 3.4));
+    player.bank = lerp(player.bank, steer * 0.38, 1 - Math.exp(-dt * 3.4));
     player.yaw += steer * dt * (liftReady ? 0.55 : 0.28);
     const dir = forwardFromYaw(player.yaw);
     const before = g.position.clone();
     g.position.x += dir.x * player.speed * dt;
     g.position.z += dir.z * player.speed * dt;
-    const gh = islandHeight(g.position.x, g.position.z);
-    const onSurface = g.position.y < Math.max(gh, 0) + 5 && !liftReady;
+    const gh = groundHeight(g.position.x, g.position.z);
     if (liftReady) {
       g.position.y += (Math.sin(player.airPitch) * player.speed + (player.speed - 64) * 0.20) * dt;
       if (g.position.y > 700) g.position.y = lerp(g.position.y, 700, dt * 0.4);
@@ -1327,11 +1423,11 @@ function updatePlayer(dt) {
     if (g.position.y < gh + 4.5) { g.position.y = gh + 4.5; player.speed *= Math.exp(-dt * 1.6); }
     g.rotation.set(liftReady ? player.airPitch : 0, player.yaw, player.bank, 'YXZ');
     vehicles.plane.prop.rotation.z += player.speed * dt * 0.9;
-    player.planeDistance += dist2(before, g.position);
+    if (liftReady && g.position.y > gh + 15) player.planeDistance += dist2(before, g.position);
     player.pos.copy(g.position);
     if (player.speed > 18 && rng() < dt * 22) {
       const wakePos = g.position.clone().addScaledVector(dir, -18);
-      wakePos.y = Math.max(islandHeight(wakePos.x, wakePos.z), 0) + 2;
+      wakePos.y = Math.max(groundHeight(wakePos.x, wakePos.z), 0) + 2;
       spawnParticle(wakePos, vec(rnd(8, -8), rnd(8, 1), rnd(8, -8)), rnd(0.9, 0.4), rnd(4, 1.5), 0xd9eef0, 4, 0.6);
     }
     if (audio.windGain) audio.windGain.gain.value = (settings.wind / 100) * (0.1 + player.speed / 420);
@@ -1339,7 +1435,7 @@ function updatePlayer(dt) {
 }
 
 function updateCamera(dt) {
-  if (gameState === 'menu' || gameState === 'panel') {
+  if (gameState === 'menu' || (gameState === 'panel' && panelReturn === 'menu')) {
     const t = performance.now() * 0.000052;
     camera.position.set(Math.cos(t) * 7100, 2350 + Math.sin(t * 1.7) * 380, Math.sin(t) * 7100);
     camera.lookAt(0, 540, 0);
@@ -1352,10 +1448,10 @@ function updateCamera(dt) {
     camera.position.copy(player.pos).add(vec(0, bob, 0)).add(jitter.multiplyScalar(0.25));
     camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
   } else {
-    const dist = settings.followDistance / 100 * (player.mode === 'plane' ? 0.72 : player.mode === 'glider' ? 0.42 : 0.25);
+    const dist = settings.followDistance * (player.mode === 'plane' ? 0.72 : player.mode === 'glider' ? 0.42 : 0.25);
     const height = player.mode === 'plane' ? 17 : player.mode === 'glider' ? 10 : 7;
     const dir = forwardFromYaw(player.yaw);
-    const desired = player.pos.clone().addScaledVector(dir, -dist * 10).add(vec(0, height * 2, 0));
+    const desired = player.pos.clone().addScaledVector(dir, -dist).add(vec(0, height, 0));
     camera.position.lerp(desired, 1 - Math.exp(-dt * 5.5));
     camera.position.add(jitter.multiplyScalar(0.35));
     const look = player.pos.clone().addScaledVector(dir, 34).add(vec(0, player.mode === 'plane' ? 8 : 5, 0));
@@ -1374,7 +1470,7 @@ function showHitmarker() {
 function reload() {
   if (player.mode !== 'foot' || player.reloadTimer > 0 || player.reserve <= 0 || player.ammo >= 120) return;
   player.reloadTimer = 1.35;
-  showHint('RELOADING');
+  showHint('RELOADING', 1.35, true);
 }
 function shoot() {
   if (gameState !== 'playing' || player.mode !== 'foot' || player.fireTimer > 0 || player.reloadTimer > 0) return;
@@ -1463,24 +1559,27 @@ function updateEnemies(dt) {
     }
     const p = enemy.group.position;
     const d = dist2(p, player.pos);
+    const dy = Math.abs(player.pos.y - p.y);
     let move = null;
     let speed = enemy.speed;
-    if (d < enemy.aggro && player.health > 0) {
+    if (d < enemy.aggro && dy < 260 && player.health > 0) {
       const dir = vec(player.pos.x - p.x, 0, player.pos.z - p.z).normalize();
       if (enemy.kind === 'boar') {
         if (d > 17) move = dir;
         speed *= 1.45;
         enemy.attack -= dt;
-        if (d < 23 && enemy.attack <= 0) { enemy.attack = 1.15; damagePlayer(15, 'boar'); spawnDust(player.pos, 0x8a3d32, 3); }
+        if (d < 23 && dy < 30 && enemy.attack <= 0) { enemy.attack = 1.15; damagePlayer(15, 'boar'); spawnDust(player.pos, 0x8a3d32, 3); }
       } else {
         if (d > 105) move = dir;
         enemy.attack -= dt;
-        if (d < 470 && enemy.attack <= 0) {
+        if (d < 470 && dy < 220 && enemy.attack <= 0) {
           enemy.attack = rnd(3.1, 1.9);
           const from = p.clone().add(vec(0, 30, 0));
           const to = player.pos.clone().add(vec(rnd(16, -16), rnd(6, -10), rnd(16, -16)));
-          spawnTracer(from, to, 0xff9c5a);
-          if (rng() < 0.62) damagePlayer(8, 'smuggler');
+          if (hasLineOfSight(from, to)) {
+            spawnTracer(from, to, 0xff9c5a);
+            if (rng() < clamp(0.72 - d / 1200, 0.28, 0.72)) damagePlayer(8, 'smuggler');
+          }
         }
       }
     } else {
@@ -1501,7 +1600,7 @@ function updateEnemies(dt) {
       enemy.phase += dt * speed * 0.35;
       if (enemy.legs) for (let i = 0; i < enemy.legs.length; i++) enemy.legs[i].rotation.x = Math.sin(enemy.phase + i * Math.PI) * 0.45;
     }
-    const gh = islandHeight(p.x, p.z);
+    const gh = groundHeight(p.x, p.z);
     if (gh < 6) {
       p.x = lerp(p.x, enemy.home.x, dt * 2);
       p.z = lerp(p.z, enemy.home.z, dt * 2);
@@ -1527,39 +1626,42 @@ function updatePickups(dt) {
 }
 function updateObjectives() {
   const cleared = camps.filter((c) => c.cleared).length;
-  let title = 'CLEAR THE SMUGGLER CAMPS', sub = 'Find the red camp markers on the map', count = cleared + ' / 3', progress = cleared / 3;
   if (cleared === 3 && !player.gliderUnlocked) {
     player.gliderUnlocked = true;
     toast('GLIDER UNLOCKED — PRESS G', 'good', 'Launch from high ground');
     sfx('unlock');
   }
-  if (player.gliderUnlocked && !player.planeUnlocked) {
+  if (player.gliderUnlocked && !player.planeUnlocked && player.glideDistance >= 500) {
+    player.planeUnlocked = true;
+    toast('FLOATPLANE UNLOCKED — PRESS F', 'good', 'The final flight is yours');
+    sfx('unlock');
+    planeBeacon = makeBeacon(0x8fd6ff);
+    planeBeacon.group.position.set(AIRFIELD.x, AIRFIELD.y + 8, AIRFIELD.z);
+    worldProps.add(planeBeacon.group);
+  }
+  if (player.planeUnlocked && !player.finalComplete && player.planeDistance >= 2000) {
+    player.finalComplete = true;
+    $('finalBanner').classList.remove('hidden');
+    toast('EXPEDITION COMPLETE', 'good', 'Keep exploring the archipelago');
+    sfx('unlock');
+  }
+
+  let title, sub, count, progress;
+  if (!player.gliderUnlocked) {
+    title = 'CLEAR THE SMUGGLER CAMPS';
+    sub = 'Find the red camp markers on the map';
+    count = cleared + ' / 3'; progress = cleared / 3;
+  } else if (!player.planeUnlocked) {
     title = 'GLIDE 500 METRES';
     sub = 'Press G to launch · W dive · S climb · A/D bank';
     count = Math.floor(player.glideDistance) + ' / 500 m';
     progress = clamp(player.glideDistance / 500, 0, 1);
-    if (player.glideDistance >= 500) {
-      player.planeUnlocked = true;
-      toast('FLOATPLANE UNLOCKED — PRESS F', 'good', 'The final flight is yours');
-      sfx('unlock');
-      planeBeacon = makeBeacon(0x8fd6ff);
-      planeBeacon.group.position.set(AIRFIELD.x, AIRFIELD.y + 8, AIRFIELD.z);
-      worldProps.add(planeBeacon.group);
-    }
-  }
-  if (player.planeUnlocked && !player.finalComplete) {
+  } else if (!player.finalComplete) {
     title = 'FLY THE FLOATPLANE';
     sub = 'Press F to launch · W throttle · ↑↓ pitch · fly 2 km';
     count = Math.floor(player.planeDistance) + ' / 2000 m';
     progress = clamp(player.planeDistance / 2000, 0, 1);
-    if (player.planeDistance >= 2000) {
-      player.finalComplete = true;
-      $('finalBanner').classList.remove('hidden');
-      toast('EXPEDITION COMPLETE', 'good', 'Keep exploring the archipelago');
-      sfx('unlock');
-      updateObjectives();
-    }
-  } else if (player.finalComplete) {
+  } else {
     title = 'FREE FLIGHT';
     sub = 'Smugglers down · island explored · archipelago open';
     count = 'DONE'; progress = 1;
@@ -1577,9 +1679,13 @@ let settingsTab = 'Graphics';
 let lastTime = performance.now();
 let fpsSmooth = 60;
 let lowFpsTime = 0;
+let highFpsTime = 0;
 let hintTimer = 0;
+let hintLockUntil = 0;
 let hudTick = 0;
 let suppressLockPause = false;
+let dragLook = false;
+let lastDragX = 0, lastDragY = 0;
 
 function toast(text, type = '', sub = '') {
   const box = $('notifications');
@@ -1590,11 +1696,13 @@ function toast(text, type = '', sub = '') {
   while (box.children.length > 4) box.removeChild(box.firstChild);
   setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 4200);
 }
-function showHint(text, duration = 2.4) {
+function showHint(text, duration = 2.4, priority = false) {
+  if (!settings.hints) return;
   const el = $('hint');
   el.textContent = text;
   el.classList.remove('hidden');
   hintTimer = duration;
+  if (priority) hintLockUntil = performance.now() + duration * 1000;
 }
 function showScreen(name) {
   $('menu').classList.toggle('hidden', name !== 'menu');
@@ -1603,15 +1711,22 @@ function showScreen(name) {
   const inGame = name === 'playing' || name === 'paused';
   $('hud').classList.toggle('hidden', !inGame);
   $('crosshair').classList.toggle('hidden', name !== 'playing');
+  if (name !== 'playing') $('hint').classList.add('hidden');
 }
 function requestLock() {
   if (gameState !== 'playing' || document.pointerLockElement === canvas) return;
-  try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  try {
+    const p = canvas.requestPointerLock();
+    if (p && p.catch) p.catch(() => showHint('POINTER LOCK UNAVAILABLE — HOLD LMB AND DRAG TO LOOK', 4.5, true));
+  } catch (e) {
+    showHint('POINTER LOCK UNAVAILABLE — HOLD LMB AND DRAG TO LOOK', 4.5, true);
+  }
 }
 function releaseLock() {
   suppressLockPause = true;
+  dragLook = false;
   if (document.pointerLockElement) document.exitPointerLock();
-  setTimeout(() => { suppressLockPause = false; }, 320);
+  else suppressLockPause = false;
 }
 function openPause() {
   if (gameState !== 'playing') return;
@@ -1635,7 +1750,7 @@ function openPanel(type, from) {
   releaseLock();
   showScreen('panel');
   $('panelTitle').textContent = type === 'settings' ? 'SETTINGS' : type === 'help' ? 'HOW TO PLAY' : 'GARAGE';
-  $('panelCard').className = 'panel ' + (type === 'garage' ? 'wide' : 'wide');
+  $('panelCard').className = 'panel wide';
   if (type === 'settings') renderSettings();
   else if (type === 'help') renderHelp();
   else renderGarage();
@@ -1666,15 +1781,26 @@ function resetWorld() {
   }
   if (planeBeacon) { worldProps.remove(planeBeacon.group); planeBeacon = null; }
   vehicles.glider.deployed = false; vehicles.plane.deployed = false;
-  vehicles.buggy.group.position.set(SPAWN.x + 55, islandHeight(SPAWN.x + 55, SPAWN.z + 22), SPAWN.z + 22);
+  vehicles.buggy.group.position.set(SPAWN.x + 55, groundHeight(SPAWN.x + 55, SPAWN.z + 22), SPAWN.z + 22);
   vehicles.buggy.group.rotation.set(0, player.yaw, 0);
   vehicles.buggy.group.visible = true;
   vehicles.glider.group.visible = false; vehicles.plane.group.visible = false;
   for (const arr of [particles, tracers, shockwaves, pendingExplosions, lavaBombs]) {
     for (const item of arr) {
-      if (item.mesh) scene.remove(item.mesh);
+      if (item.mesh) {
+        scene.remove(item.mesh);
+        if (arr === particles) {
+          particlePool.push(item.mesh);
+        } else {
+          if (item.mesh.geometry && item.mesh.geometry !== particleGeo && item.mesh.geometry !== ringGeo) item.mesh.geometry.dispose();
+          if (item.mesh.material && item.mesh.material.dispose) item.mesh.material.dispose();
+        }
+      }
       if (item.line) { scene.remove(item.line); item.line.geometry.dispose(); item.line.material.dispose(); }
-      if (item.ring) scene.remove(item.ring);
+      if (item.ring) {
+        scene.remove(item.ring);
+        if (item.ring.material && item.ring.material.dispose) item.ring.material.dispose();
+      }
     }
     arr.length = 0;
   }
@@ -1719,12 +1845,12 @@ function renderSettings() {
       settingRow('Invert vertical look', 'Flip mouse Y axis', toggleControl('invertY'), settings.invertY ? 'ON' : 'OFF');
   } else if (settingsTab === 'Control') {
     rows = settingRow('Mouse sensitivity', 'Aim and look speed', rangeControl('sensitivity', 30, 200, 5, settings.sensitivity), settings.sensitivity + '%') +
-      '<div class="card"><h4>ON FOOT</h4><p>WASD move · SHIFT sprint · SPACE jump · LMB fire · R reload · B buggy · G glider · F floatplane</p></div>' +
+      '<div class="card"><h4>ON FOOT</h4><p>WASD move · SHIFT sprint · SPACE jump · LMB fire · R reload · B buggy · G glider · F floatplane<br>If pointer lock is unavailable, hold LMB and drag to look.</p></div>' +
       '<div class="card" style="margin-top:10px"><h4>IN VEHICLES</h4><p>WASD drive / steer / bank · ARROW UP/DOWN pitch plane · SHIFT boost · SPACE brake · E exit</p></div>';
   } else if (settingsTab === 'Graphics') {
     rows = settingRow('Quality preset', 'Scales resolution, shadows and detail', segControl('quality', ['Low', 'Medium', 'High', 'Epic', 'Cinematic']), settings.quality) +
       settingRow('Render scale', 'Main sharpness / performance slider', rangeControl('renderScale', 50, 120, 5, settings.renderScale), settings.renderScale + '%') +
-      settingRow('Shadows', 'Dynamic sun shadows', toggleControl('shadows'), settings.shadows ? 'ON' : 'OFF') +
+      settingRow('Shadows', settings.quality === 'Low' ? 'Unavailable in Low quality' : 'Dynamic sun shadows', toggleControl('shadows'), (settings.shadows && settings.quality !== 'Low') ? 'ON' : 'OFF') +
       settingRow('Vegetation', 'Palms, bushes and grass density', rangeControl('vegetation', 0, 100, 5, settings.vegetation), settings.vegetation + '%') +
       settingRow('Particles', 'Sparks, smoke and rain density', rangeControl('particles', 0, 100, 5, settings.particles), settings.particles + '%') +
       settingRow('View distance', 'Fog and far scenery', rangeControl('drawDistance', 3000, 30000, 1000, settings.drawDistance), (settings.drawDistance / 1000).toFixed(0) + ' km');
@@ -1758,14 +1884,14 @@ function renderHelp() {
       <div><span>Move</span><kbd>W A S D</kbd></div><div><span>Sprint / boost</span><kbd>SHIFT</kbd></div><div><span>Jump / brake</span><kbd>SPACE</kbd></div>
       <div><span>Fire</span><kbd>LMB</kbd></div><div><span>Reload</span><kbd>R</kbd></div><div><span>Exit vehicle</span><kbd>E</kbd></div>
       <div><span>Buggy</span><kbd>B</kbd></div><div><span>Glider</span><kbd>G</kbd></div><div><span>Floatplane</span><kbd>F</kbd></div>
-      <div><span>Plane pitch</span><kbd>↑ ↓</kbd></div><div><span>Pause / menu</span><kbd>ESC</kbd></div><div><span>Quick quality</span><kbd>1 – 5</kbd></div>
+      <div><span>Plane pitch</span><kbd>↑ climb · ↓ dive</kbd></div><div><span>Pause / menu</span><kbd>ESC</kbd></div><div><span>Quick quality</span><kbd>1 – 5</kbd></div>
     </div>`;
 }
 function renderGarage() {
   $('panelContent').innerHTML = `
     <p>Three ways across the island. Everything unlocks through play — no purchases, no account.</p>
     <div class="cols three">
-      <div class="card"><span class="pill">AVAILABLE</span><h4>DUNE BUGGY</h4><p>Fast beach and ridge travel. Press <b>B</b> near it. Shift boosts, Space brakes.</p></div>
+      <div class="card"><span class="pill">AVAILABLE</span><h4>DUNE BUGGY</h4><p>Fast beach and ridge travel. Press <b>B</b> anywhere to call it. Shift boosts, Space brakes.</p></div>
       <div class="card"><span class="pill">CLEAR CAMPS</span><h4>RIDGE GLIDER</h4><p>Launches above you with <b>G</b>. W dives for speed, S climbs, A/D bank.</p></div>
       <div class="card"><span class="pill">GLIDE 500 M</span><h4>FLOATPLANE</h4><p>The final sequence. Press <b>F</b>, throttle with W, pitch with ↑↓, and fly the archipelago.</p></div>
     </div>
@@ -1807,7 +1933,7 @@ function drawMinimap() {
   ctx.closePath(); ctx.fill();
 }
 function contextualHint() {
-  if (!settings.hints || gameState !== 'playing') return;
+  if (!settings.hints || gameState !== 'playing' || performance.now() < hintLockUntil) return;
   if (player.mode === 'foot') {
     if (player.planeUnlocked) showHint('F — LAUNCH FLOATPLANE · ' + Math.floor(player.planeDistance) + ' / 2000 m flown', 0.5);
     else if (player.gliderUnlocked) showHint('G — LAUNCH GLIDER · ' + Math.floor(player.glideDistance) + ' / 500 m', 0.5);
@@ -1834,14 +1960,27 @@ function updateHUD(dt) {
     : 'W throttle · ↑↓ pitch · A/D turn · E exit';
   $('statusLine').textContent = player.reloadTimer > 0 ? 'RELOADING…' : status;
   if (hintTimer > 0) { hintTimer -= dt; if (hintTimer <= 0) $('hint').classList.add('hidden'); }
-  if (hudTick > 0.35) { hudTick = 0; drawMinimap(); contextualHint(); }
+  if (hudTick > 0.35) {
+    hudTick = 0;
+    drawMinimap();
+    contextualHint();
+    if (gameState === 'playing') updateObjectives();
+  }
   if (settings.autoQuality && gameState === 'playing') {
     if (fpsSmooth < 28) lowFpsTime += dt; else lowFpsTime = Math.max(0, lowFpsTime - dt * 0.5);
+    if (fpsSmooth > 55) highFpsTime += dt; else highFpsTime = Math.max(0, highFpsTime - dt);
     if (lowFpsTime > 5 && settings.renderScale > 55) {
       settings.renderScale = Math.max(50, settings.renderScale - 10);
-      applySettings(); renderSettings();
+      applySettings();
+      if (gameState === 'panel') renderSettings();
       toast('AUTO QUALITY — RENDER SCALE ' + settings.renderScale + '%', 'good', 'Change this in Settings');
-      lowFpsTime = 0;
+      lowFpsTime = 0; highFpsTime = 0;
+    } else if (highFpsTime > 12 && settings.renderScale < 100) {
+      settings.renderScale = Math.min(100, settings.renderScale + 10);
+      applySettings();
+      if (gameState === 'panel') renderSettings();
+      toast('AUTO QUALITY — RENDER SCALE ' + settings.renderScale + '%', 'good', 'Performance recovered');
+      highFpsTime = 0;
     }
   }
 }
@@ -1867,7 +2006,9 @@ $('pauseScreen').addEventListener('click', (e) => {
 $('panelBack').addEventListener('click', closePanel);
 $('fullscreenBtn').addEventListener('click', () => {
   initAudio();
-  if (!document.fullscreenElement) { try { document.documentElement.requestFullscreen(); } catch (e) {} }
+  if (!document.fullscreenElement) {
+    try { const p = document.documentElement.requestFullscreen(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  }
   else document.exitFullscreen();
 });
 $('panelContent').addEventListener('click', (e) => {
@@ -1901,6 +2042,7 @@ window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   initAudio();
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) && gameState === 'playing') e.preventDefault();
+  if (e.repeat) return;
   if (e.code === 'Escape') {
     if (gameState === 'playing') openPause();
     else if (gameState === 'paused') resume();
@@ -1926,21 +2068,38 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 window.addEventListener('mousemove', (e) => {
-  if (gameState !== 'playing' || document.pointerLockElement !== canvas) return;
+  if (gameState !== 'playing') return;
+  const locked = document.pointerLockElement === canvas;
+  if (!locked && !dragLook) return;
+  const dx = locked ? e.movementX : e.clientX - lastDragX;
+  const dy = locked ? e.movementY : e.clientY - lastDragY;
+  if (!locked) { lastDragX = e.clientX; lastDragY = e.clientY; }
   const s = settings.sensitivity / 100;
-  player.yaw -= e.movementX * 0.0021 * s;
+  const lookScale = (player.mode === 'glider' || player.mode === 'plane') ? 0.0011 : 0.0021;
+  player.yaw -= dx * lookScale * s;
   const inv = settings.invertY ? -1 : 1;
-  if (player.mode === 'foot') player.pitch = clamp(player.pitch - e.movementY * 0.0021 * s * inv, -1.35, 1.35);
-  else if (player.mode === 'glider' || player.mode === 'plane') player.yaw -= e.movementX * 0.0005 * s;
+  if (player.mode === 'foot') player.pitch = clamp(player.pitch - dy * 0.0021 * s * inv, -1.35, 1.35);
 });
 canvas.addEventListener('mousedown', (e) => {
   initAudio();
   if (gameState !== 'playing') return;
-  if (!document.pointerLockElement) { requestLock(); return; }
+  if (document.pointerLockElement !== canvas) {
+    requestLock();
+    dragLook = true;
+    lastDragX = e.clientX; lastDragY = e.clientY;
+  }
   if (e.button === 0) shoot();
 });
+window.addEventListener('mouseup', () => { dragLook = false; });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement === canvas) {
+    suppressLockPause = false;
+    dragLook = false;
+    return;
+  }
   if (!document.pointerLockElement && gameState === 'playing' && !suppressLockPause) openPause();
+  suppressLockPause = false;
 });
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -1951,9 +2110,10 @@ window.addEventListener('resize', () => {
 /* ---------- boot / loop ---------- */
 function animate(now) {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  const rawDt = Math.max(0.001, (now - lastTime) / 1000);
+  const dt = Math.min(0.05, rawDt);
   lastTime = now;
-  fpsSmooth = lerp(fpsSmooth, 1 / dt, 0.08);
+  fpsSmooth = lerp(fpsSmooth, 1 / rawDt, 0.08);
   if (gameState === 'playing') {
     updatePlayer(dt);
     updateEnemies(dt);
@@ -1966,7 +2126,6 @@ function animate(now) {
     updateParticles(dt * 0.35);
     updateEnvironment(dt * 0.55, true);
     updateCamera(dt);
-    updateHUD(dt);
   }
   skyMesh.position.copy(camera.position);
   renderer.render(scene, camera);
@@ -1980,6 +2139,9 @@ function init() {
     detail.textContent = 'spawning the living world'; buildEntities(); buildVehicles(); buildLivingWorld();
     applySettings(); resetWorld();
     gameState = 'menu'; showScreen('menu');
+    if (window.matchMedia && matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches) {
+      $('touchNotice').classList.remove('hidden');
+    }
     const load = $('loading');
     load.classList.add('done');
     setTimeout(() => { if (load.parentNode) load.parentNode.removeChild(load); }, 520);
