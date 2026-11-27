@@ -46,8 +46,8 @@ button{cursor:pointer}
 
 /* HUD */
 #hud{position:absolute;inset:0;z-index:5;pointer-events:none;font-size:14px}
-.hud-top-left,.hud-top-right,.hud-bottom-left,.hud-bottom-right{position:absolute;background:rgba(12,20,16,.78);border:1px solid var(--line);backdrop-filter:blur(6px)}
-.hud-top-left{left:18px;top:18px;width:315px;padding:13px 15px 12px;border-left:3px solid var(--tape)}
+.hud-top-left,.hud-top-right,.hud-bottom-left,.hud-bottom-right{position:absolute;background:rgba(12,20,16,.82);border:1px solid var(--line)}
+.hud-top-left{left:18px;top:18px;width:315px;padding:13px 15px 12px;border-left:3px solid var(--tape);backdrop-filter:blur(4px)}
 .eyebrow{font-size:11px;letter-spacing:.18em;color:var(--muted);font-weight:600;display:flex;align-items:center;gap:7px}
 .tape-dot{width:7px;height:7px;border-radius:50%;background:var(--tape);display:inline-block}
 .objective-title{font:600 23px/1.05 var(--display);letter-spacing:.02em;margin:7px 0 8px;text-transform:uppercase;color:var(--paper)}

@@ -13,14 +13,14 @@ The first load builds the island, jungle, landmarks and weather system in a few 
 
 The interface follows the same restrained browser-game style as Pacenote Rally: dark forest-green canvas, paper-coloured HUD, condensed Oswald/Barlow type, orange tape accents, and a settings screen with **Camera / Control / Graphics / Optimization / Audio / World** tabs.
 
-| Preset | Suggested RAM | Render scale | What changes |
+| Preset | Suggested hardware | Render scale | What changes |
 | --- | --- | --- | --- |
-| Low | 4–8 GB | 60% | No shadows, reduced vegetation and particles |
-| Medium | 8–16 GB | 80% | 1024px shadows, medium detail |
-| High | 16–32 GB | 100% | 2048px shadows, dense jungle |
-| Epic / Cinematic | 32 GB+ | 100–120% | Longest view distance, maximum detail |
+| Low | Integrated GPUs / 4–8 GB | 60% | No shadows, reduced vegetation, particles and lights |
+| Medium | Mainstream laptops / 8–16 GB | 85% | 1024px soft shadows, balanced detail — default |
+| High | Dedicated GPUs / 16 GB+ | 100% | 1536px shadows, denser jungle |
+| Epic / Cinematic | Enthusiast GPUs | 100%+ | 2048px shadows, maximum detail |
 
-Press **1–5** in game for quick quality presets. **Auto quality** lowers render scale automatically if FPS stays below 28.
+Press **1–5** in game for quick quality presets. **Auto quality** reacts to real frame time: it lowers render scale first, then vegetation, particles, shadows and rain, with a cooldown to prevent flicker.
 
 ## Controls
 
@@ -49,13 +49,16 @@ Press **1–5** in game for quick quality presets. **Auto quality** lowers rende
 
 - ~8 km volcanic island with crater lake, black-sand coves, ridges and beaches
 - 17-island archipelago backdrop
-- Baked low-poly jungle: palms, bushes, rocks and grass
-- Pirate ship, dock, ruin arch, shipwreck and watchtower landmarks
+- Baked low-poly jungle with instanced palms, fronds, bushes, rocks and grass
+- Procedural detail textures on terrain, rock, wood, canvas, metal and foliage
+- Fresnel water with sun glint, shore band and foam; ACES tone mapping and soft shadows
+- Pirate ship, dock, ruin arch, shipwreck and watchtower landmarks (merged by material)
 - Smugglers, wild boars, explosive fuel barrels and pickups
 - Day/night cycle, clear/rain/storm weather, clouds, birds, smoke and volcanic bombs
 - Minimap, objective beacons, HUD, notifications, pause menu and persistent settings
-- Third-person over-the-shoulder camera that pulls in near slopes and stays above terrain
-- Original fedora-wearing, satchel-and-whip adventurer model generated in Blender
+- Third-person over-the-shoulder camera with eased foot/vehicle switching, height-field terrain collision and an above-ground clamp
+- Original fedora-wearing, satchel-and-whip adventurer model generated in Blender, with boot-footprint ground clearance
+- Instanced particles, hidden collision meshes, cached HUD writes and distance-aware camp lights for stable frame rates
 
 Everything is procedural and local: `vendor/three.min.js`, the two font families and the Blender-built character are included, so the game works offline.
 

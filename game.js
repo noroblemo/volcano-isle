@@ -89,17 +89,17 @@ function terrainNormal(x, z) {
 
 /* ---------- settings ---------- */
 const DEFAULT_SETTINGS = {
-  quality: 'High', renderScale: 100, shadows: true, vegetation: 85,
-  drawDistance: 15000, particles: 85, rain: true, autoQuality: true,
+  quality: 'Medium', renderScale: 85, shadows: true, vegetation: 62,
+  drawDistance: 12000, particles: 60, rain: true, autoQuality: true,
   fov: 72, followDistance: 100, shake: 100, sensitivity: 100, invertY: false,
   master: 75, sfx: 85, wind: 45, dayLength: 420, liveWorld: true, hints: true
 };
 const QUALITY = {
-  Low:      { pixel: 0.68, shadow: 512,  fog: 0.000105, veg: 45,  particles: 35 },
-  Medium:   { pixel: 0.85, shadow: 1024, fog: 0.000078, veg: 68,  particles: 60 },
-  High:     { pixel: 1.00, shadow: 2048, fog: 0.000058, veg: 85,  particles: 85 },
-  Epic:     { pixel: 1.20, shadow: 2048, fog: 0.000044, veg: 100, particles: 100 },
-  Cinematic:{ pixel: 1.35, shadow: 2048, fog: 0.000036, veg: 100, particles: 100 }
+  Low:      { pixel: 0.62, shadow: 512,  fog: 0.000120, veg: 38,  particles: 30, scale: 65 },
+  Medium:   { pixel: 0.82, shadow: 1024, fog: 0.000085, veg: 62,  particles: 60, scale: 85 },
+  High:     { pixel: 1.00, shadow: 1536, fog: 0.000060, veg: 80,  particles: 80, scale: 100 },
+  Epic:     { pixel: 1.15, shadow: 2048, fog: 0.000045, veg: 95,  particles: 95, scale: 100 },
+  Cinematic:{ pixel: 1.30, shadow: 2048, fog: 0.000037, veg: 100, particles: 100, scale: 100 }
 };
 const SETTING_BOUNDS = {
   renderScale: [50, 120], vegetation: [0, 100], particles: [0, 100],
@@ -136,7 +136,7 @@ function applySettings() {
   const ratio = clamp((window.devicePixelRatio || 1) * q.pixel * settings.renderScale / 100, 0.45, 2);
   renderer.setPixelRatio(ratio);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
-  const shadowsOn = settings.shadows && settings.quality !== 'Low';
+  const shadowsOn = settings.shadows && settings.quality !== 'Low' && settings.renderScale >= 70;
   if (renderer.shadowMap.enabled !== shadowsOn) {
     renderer.shadowMap.enabled = shadowsOn;
     scene.traverse((o) => {
@@ -146,6 +146,10 @@ function applySettings() {
     });
   }
   sun.castShadow = shadowsOn;
+  sun.shadow.radius = settings.quality === 'Low' ? 1 : 2.4;
+  sun.shadow.normalBias = 1.2;
+  fireLightsAllowed = shadowsOn && settings.particles >= 45;
+  for (const f of fireLights) f.light.visible = false;
   if (sun.shadow.mapSize.x !== q.shadow) {
     sun.shadow.mapSize.set(q.shadow, q.shadow);
     if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
@@ -186,6 +190,51 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+/* Procedural detail textures keep the world self-contained and add natural grain
+   instead of flat, toy-like colours. Generated once, never uploaded from disk. */
+const texRng = mulberry32(99331);
+function makeDetailTexture(size, base, contrast, mode = 'mottle', srgb = true) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let n;
+      if (mode === 'wood') n = 0.5 + Math.sin(x * 0.42 + Math.sin(y * 0.035) * 2.6) * 0.24 + (texRng() - 0.5) * 0.34;
+      else if (mode === 'weave') n = ((x % 4 === 0) || (y % 4 === 0)) ? 0.12 : 0.55 + texRng() * 0.28;
+      else if (mode === 'grain') n = 0.5 + Math.sin(y * 0.7) * 0.08 + (texRng() - 0.5) * 0.28;
+      else n = noise2(x * 0.075, y * 0.075) * 0.62 + texRng() * 0.38;
+      const v = clamp(base + (n - 0.5) * contrast, 0, 255) | 0;
+      const i = (y * size + x) * 4;
+      img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  return t;
+}
+const TEX = {
+  terrain: makeDetailTexture(128, 218, 38, 'mottle'),
+  rock: makeDetailTexture(128, 202, 52, 'mottle'),
+  wood: makeDetailTexture(128, 210, 42, 'wood'),
+  fabric: makeDetailTexture(128, 216, 30, 'weave'),
+  leaf: makeDetailTexture(128, 212, 40, 'mottle'),
+  metal: makeDetailTexture(128, 214, 24, 'grain'),
+  bump: makeDetailTexture(128, 128, 82, 'mottle', false)
+};
+TEX.terrain.repeat.set(110, 110);
+TEX.rock.repeat.set(2, 2);
+TEX.wood.repeat.set(2, 2);
+TEX.fabric.repeat.set(2, 2);
+TEX.leaf.repeat.set(1.5, 1.5);
+TEX.metal.repeat.set(2, 2);
+TEX.bump.repeat.set(4, 4);
+
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x8fa89d, 0.000058);
 const camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.25, 90000);
@@ -204,23 +253,23 @@ const amb = new THREE.AmbientLight(0x8fa6b8, 0.25);
 scene.add(amb);
 
 const M = {
-  sand: new THREE.MeshStandardMaterial({ color: 0xc9ad76, roughness: 1 }),
-  grass: new THREE.MeshStandardMaterial({ color: 0x4a6b43, roughness: 1, flatShading: true }),
-  leaf: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, flatShading: true }),
-  trunk: new THREE.MeshStandardMaterial({ color: 0x6a4b31, roughness: 1, flatShading: true }),
-  rock: new THREE.MeshStandardMaterial({ color: 0x6d6b63, roughness: 1, flatShading: true }),
-  darkRock: new THREE.MeshStandardMaterial({ color: 0x3b3c38, roughness: 1, flatShading: true }),
-  wood: new THREE.MeshStandardMaterial({ color: 0x6b4b2e, roughness: 1, flatShading: true }),
-  plank: new THREE.MeshStandardMaterial({ color: 0x8a6840, roughness: 1, flatShading: true }),
-  canvas: new THREE.MeshStandardMaterial({ color: 0xe2dcc4, roughness: 1, side: THREE.DoubleSide }),
-  metal: new THREE.MeshStandardMaterial({ color: 0x39423f, roughness: 0.45, metalness: 0.55 }),
-  barrel: new THREE.MeshStandardMaterial({ color: 0xc4432c, roughness: 0.5, metalness: 0.35 }),
-  ember: new THREE.MeshStandardMaterial({ color: 0xff5a1e, emissive: 0xff3d0a, emissiveIntensity: 2.6 }),
-  cloth: new THREE.MeshStandardMaterial({ color: 0x344b3e, roughness: 1, flatShading: true }),
-  skin: new THREE.MeshStandardMaterial({ color: 0xb98a65, roughness: 1 }),
-  red: new THREE.MeshStandardMaterial({ color: 0xb4322b, roughness: 1 }),
-  boar: new THREE.MeshStandardMaterial({ color: 0x5d4634, roughness: 1, flatShading: true }),
-  bone: new THREE.MeshStandardMaterial({ color: 0xe5dfc7, roughness: 1 })
+  sand: new THREE.MeshStandardMaterial({ color: 0xbda578, map: TEX.terrain, bumpMap: TEX.bump, bumpScale: 2.2, roughness: 1 }),
+  grass: new THREE.MeshStandardMaterial({ color: 0x476142, map: TEX.leaf, roughness: 1 }),
+  leaf: new THREE.MeshStandardMaterial({ color: 0xffffff, map: TEX.leaf, roughness: 0.94, side: THREE.DoubleSide }),
+  trunk: new THREE.MeshStandardMaterial({ color: 0x6b4d36, map: TEX.wood, bumpMap: TEX.bump, bumpScale: 1.1, roughness: 1 }),
+  rock: new THREE.MeshStandardMaterial({ color: 0x67675f, map: TEX.rock, bumpMap: TEX.bump, bumpScale: 1.5, roughness: 1, flatShading: true }),
+  darkRock: new THREE.MeshStandardMaterial({ color: 0x3d3e39, map: TEX.rock, bumpMap: TEX.bump, bumpScale: 1.2, roughness: 1, flatShading: true }),
+  wood: new THREE.MeshStandardMaterial({ color: 0x6b4b2e, map: TEX.wood, bumpMap: TEX.bump, bumpScale: 0.9, roughness: 0.96 }),
+  plank: new THREE.MeshStandardMaterial({ color: 0x8a6840, map: TEX.wood, roughness: 0.94 }),
+  canvas: new THREE.MeshStandardMaterial({ color: 0xdcd6be, map: TEX.fabric, roughness: 1, side: THREE.DoubleSide }),
+  metal: new THREE.MeshStandardMaterial({ color: 0x3c4642, map: TEX.metal, roughness: 0.38, metalness: 0.62 }),
+  barrel: new THREE.MeshStandardMaterial({ color: 0xb8412d, map: TEX.metal, roughness: 0.5, metalness: 0.35 }),
+  ember: new THREE.MeshStandardMaterial({ color: 0xff6426, emissive: 0xff3d0a, emissiveIntensity: 2.8 }),
+  cloth: new THREE.MeshStandardMaterial({ color: 0x344b3e, map: TEX.fabric, roughness: 1 }),
+  skin: new THREE.MeshStandardMaterial({ color: 0xb98a65, roughness: 0.92 }),
+  red: new THREE.MeshStandardMaterial({ color: 0xa8322b, map: TEX.fabric, roughness: 0.95 }),
+  boar: new THREE.MeshStandardMaterial({ color: 0x5d4634, map: TEX.fabric, roughness: 1 }),
+  bone: new THREE.MeshStandardMaterial({ color: 0xe0d9c1, roughness: 0.95 })
 };
 const vec = (x, y, z) => new THREE.Vector3(x, y, z);
 const dummy = new THREE.Object3D();
@@ -230,8 +279,8 @@ let rainPoints = null;
 /* ---------- terrain ---------- */
 let terrain = null;
 let terrainField = null;
-// Collision samples the same mesh the player sees, so feet and wheels do not
-// float above (or sink into) the interpolated triangles on steep ridges.
+// Exact triangle interpolation matching PlaneGeometry's index layout. Bilinear
+// sampling differed from the rendered surface by metres on the volcano slopes.
 function groundHeight(x, z) {
   if (!terrainField) return islandHeight(x, z);
   const { min, cell, seg, heights } = terrainField;
@@ -242,7 +291,34 @@ function groundHeight(x, z) {
   const row = j * (seg + 1) + i;
   const h00 = heights[row], h10 = heights[row + 1];
   const h01 = heights[row + seg + 1], h11 = heights[row + seg + 2];
-  return lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), tz);
+  // PlaneGeometry splits this cell along the (i,j+1)-(i+1,j) diagonal:
+  // lower-left triangle when tx + tz <= 1, upper-right triangle otherwise.
+  if (tx + tz <= 1) return h00 + (h10 - h00) * tx + (h01 - h00) * tz;
+  return h01 * (1 - tx) + h11 * (tx + tz - 1) + h10 * (1 - tz);
+}
+// March a ray against the height field. Far cheaper than raycasting 165k
+// triangles, and used for camera collision, weapon occlusion and AI sight.
+function heightRayDistance(origin, dir, maxDist, margin = 0) {
+  const steps = Math.min(96, Math.max(8, Math.ceil(maxDist / 22)));
+  let prevT = 0;
+  let prevDiff = origin.y - Math.max(groundHeight(origin.x, origin.z), 0) - margin;
+  if (prevDiff <= 0) return 0;
+  for (let i = 1; i <= steps; i++) {
+    const t = maxDist * i / steps;
+    const x = origin.x + dir.x * t, y = origin.y + dir.y * t, z = origin.z + dir.z * t;
+    const diff = y - Math.max(groundHeight(x, z), 0) - margin;
+    if (diff <= 0) {
+      let lo = prevT, hi = t;
+      for (let k = 0; k < 6; k++) {
+        const m = (lo + hi) * 0.5;
+        const mx = origin.x + dir.x * m, my = origin.y + dir.y * m, mz = origin.z + dir.z * m;
+        if (my - Math.max(groundHeight(mx, mz), 0) - margin <= 0) hi = m; else lo = m;
+      }
+      return lo;
+    }
+    prevT = t; prevDiff = diff;
+  }
+  return Infinity;
 }
 function buildTerrain() {
   const size = R * 2.45;
@@ -288,7 +364,10 @@ function buildTerrain() {
     colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  terrain = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.97, metalness: 0 }));
+  terrain = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+    vertexColors: true, map: TEX.terrain, bumpMap: TEX.bump, bumpScale: 3.2,
+    roughness: 0.98, metalness: 0
+  }));
   terrain.receiveShadow = true;
   terrain.castShadow = false;
   scene.add(terrain);
@@ -314,9 +393,10 @@ function buildWater() {
     side: THREE.DoubleSide,
     uniforms: {
       uTime: { value: 0 }, uDay: { value: 1 },
-      uDeep: { value: new THREE.Color(0x0d3f4a) },
-      uShallow: { value: new THREE.Color(0x2f8f8c) },
+      uDeep: { value: new THREE.Color(0x0a3542) },
+      uShallow: { value: new THREE.Color(0x338f87) },
       uSun: { value: new THREE.Color(0xffd39a) },
+      uSunDir: { value: vec(0.7, 0.35, 0.4).normalize() },
       fogColor: { value: scene.fog.color },
       fogDensity: { value: scene.fog.density }
     },
@@ -339,16 +419,25 @@ function buildWater() {
       }`,
     fragmentShader: `
       uniform float uTime; uniform float uDay;
-      uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uSun;
+      uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uSun; uniform vec3 uSunDir;
       varying vec3 vWorld; varying float vWave;
       #include <fog_pars_fragment>
       void main() {
+        vec3 N = vec3(-0.035 * cos(vWorld.x * 0.0028 + uTime * 0.9), 1.0, 0.035 * sin(vWorld.z * 0.0032 - uTime * 0.7));
+        N = normalize(N);
+        vec3 V = normalize(cameraPosition - vWorld);
+        float fres = pow(1.0 - max(dot(V, N), 0.0), 3.0);
+        float shore = 1.0 - smoothstep(3600.0, 5400.0, length(vWorld.xz));
         float bands = sin(vWorld.x * 0.045 + uTime * 1.7) * sin(vWorld.z * 0.037 - uTime * 1.2);
-        float sparkle = pow(max(bands, 0.0), 22.0) * uDay;
-        vec3 col = mix(uDeep, uShallow, clamp(vWave * 0.42 + 0.55, 0.0, 1.0));
-        col += uSun * sparkle * 0.55;
-        col += vec3(0.03, 0.08, 0.08) * (1.0 - uDay);
-        gl_FragColor = vec4(col, 0.94);
+        float sparkle = pow(max(bands, 0.0), 26.0) * uDay;
+        float glint = pow(max(dot(reflect(-normalize(uSunDir), N), V), 0.0), 80.0) * uDay;
+        vec3 col = mix(uDeep, uShallow, clamp(vWave * 0.38 + shore * 0.45 + 0.24, 0.0, 1.0));
+        col = mix(col, vec3(0.56, 0.69, 0.71), fres * 0.32);
+        col += uSun * (sparkle * 0.42 + glint * 0.85);
+        float foam = smoothstep(4100.0, 4500.0, length(vWorld.xz)) * (1.0 - smoothstep(4500.0, 4950.0, length(vWorld.xz)));
+        col += vec3(0.12, 0.17, 0.16) * foam * (0.5 + 0.5 * bands);
+        col += vec3(0.025, 0.055, 0.06) * (1.0 - uDay);
+        gl_FragColor = vec4(col, 0.95);
         #include <fog_fragment>
         #include <colorspace_fragment>
       }`
@@ -406,6 +495,8 @@ function buildSky() {
 const camps = [];
 const campMarkers = [];
 const fireLights = [];
+let fireLightsAllowed = true;
+const lightScratch = new THREE.Vector3();
 const birds = [];
 const lavaSmoke = [];
 const worldProps = new THREE.Group();
@@ -431,11 +522,32 @@ function plantSpot(minR, maxR, minH, maxH) {
 }
 
 /* ---------- vegetation ---------- */
+function makeFrondGeometry() {
+  const g = new THREE.BufferGeometry();
+  const pos = [], uv = [], idx = [];
+  const seg = 7;
+  for (let i = 0; i <= seg; i++) {
+    const t = i / seg;
+    const x = t * 27;
+    const y = -Math.pow(t, 1.7) * 6.5;
+    const half = 0.35 + Math.sin(t * Math.PI) * 3.6;
+    pos.push(x, y, -half, x, y, half);
+    uv.push(t, 0, t, 1);
+    if (i < seg) {
+      const a = i * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
 function buildVegetation() {
-  const trunkGeo = new THREE.CylinderGeometry(1.45, 3.2, 20, 6);
+  const trunkGeo = new THREE.CylinderGeometry(1.35, 3.1, 20, 7, 2);
   trunkGeo.translate(0, 10, 0);
-  const frondGeo = new THREE.BoxGeometry(26, 0.9, 4.2);
-  frondGeo.translate(13, 0, 0);
+  const frondGeo = makeFrondGeometry();
   const palmCount = 540;
   const trunkMesh = new THREE.InstancedMesh(trunkGeo, M.trunk, palmCount);
   const frondMesh = new THREE.InstancedMesh(frondGeo, M.leaf, palmCount * 6);
@@ -521,7 +633,7 @@ function buildVegetation() {
 
   const grassGeo = new THREE.ConeGeometry(1.5, 6, 3);
   grassGeo.translate(0, 3, 0);
-  const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true });
+  const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: TEX.leaf, roughness: 1, side: THREE.DoubleSide });
   const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, 1500);
   let gi = 0;
   for (let i = 0; i < 1500; i++) {
@@ -546,11 +658,12 @@ function buildVegetation() {
 
 /* ---------- archipelago ---------- */
 function buildArchipelago() {
-  const islandMat = new THREE.MeshStandardMaterial({ color: 0x496246, roughness: 1, flatShading: true });
-  const farMat = new THREE.MeshStandardMaterial({ color: 0x40534d, roughness: 1, flatShading: true });
+  const islandMat = new THREE.MeshStandardMaterial({ color: 0x4c6548, map: TEX.rock, roughness: 1, flatShading: true });
+  const farMat = new THREE.MeshStandardMaterial({ color: 0x43564e, map: TEX.rock, roughness: 1, flatShading: true });
   const geo = new THREE.IcosahedronGeometry(1, 1);
   const palmTrunk = new THREE.CylinderGeometry(1, 2.2, 12, 5);
   const palmTop = new THREE.ConeGeometry(9, 5, 5);
+  const group = new THREE.Group();
   for (let i = 0; i < 17; i++) {
     const a = (i / 17) * TAU + rnd(0.24, -0.24);
     const dist = rnd(22400, 6800);
@@ -560,7 +673,7 @@ function buildArchipelago() {
     mesh.position.set(x, -sy * 0.48, z);
     mesh.scale.set(sx, sy, sz);
     mesh.rotation.y = rnd(TAU);
-    worldProps.add(mesh);
+    group.add(mesh);
     const palms = rndi(3, 8);
     for (let p = 0; p < palms; p++) {
       const px = x + rnd(sx * 0.55, -sx * 0.55), pz = z + rnd(sz * 0.55, -sz * 0.55);
@@ -572,9 +685,11 @@ function buildArchipelago() {
       const top = new THREE.Mesh(palmTop, M.leaf);
       top.position.set(px, py + 12 * t.scale.y, pz);
       top.scale.setScalar(rnd(1.3, 0.8));
-      worldProps.add(t, top);
+      group.add(t, top);
     }
   }
+  mergeStaticGroup(group);
+  worldProps.add(group);
 }
 
 /* ---------- landmarks ---------- */
@@ -615,8 +730,80 @@ function buildPirateShip() {
   lamp.position.set(-64, 30, 0); g.add(lamp);
   const l = new THREE.PointLight(0xff8a3d, 18, 260, 2); l.position.copy(lamp.position); g.add(l);
   fireLights.push({ light: l, phase: 0 });
+  mergeStaticGroup(g);
   worldProps.add(g);
 }
+function mergeGeos(geos) {
+  if (geos.length === 1) return geos[0];
+  const parts = geos.map((g) => g.index ? g.toNonIndexed() : g);
+  const useUv = parts.every((g) => !!g.attributes.uv);
+  const useColor = parts.every((g) => !!g.attributes.color);
+  const total = parts.reduce((n, g) => n + g.attributes.position.count, 0);
+  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3);
+  const uv = useUv ? new Float32Array(total * 2) : null;
+  const col = useColor ? new Float32Array(total * 3) : null;
+  let at = 0;
+  for (const g of parts) {
+    const count = g.attributes.position.count;
+    pos.set(g.attributes.position.array, at * 3);
+    if (g.attributes.normal) nor.set(g.attributes.normal.array, at * 3);
+    if (uv && g.attributes.uv) uv.set(g.attributes.uv.array, at * 2);
+    if (col && g.attributes.color) col.set(g.attributes.color.array, at * 3);
+    at += count;
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  if (uv) merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  if (col) merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  merged.computeBoundingSphere();
+  for (const g of parts) if (!geos.includes(g)) g.dispose();
+  for (const g of geos) g.dispose();
+  return merged;
+}
+
+function mergeStaticGroup(group) {
+  const buckets = new Map();
+  const originals = [];
+  group.traverse((o) => {
+    if (!o.isMesh || !o.geometry || !o.material || o.isInstancedMesh || o.userData.merged || o.userData.noMerge) return;
+    originals.push(o);
+    o.updateMatrix();
+    const materials = Array.isArray(o.material) ? o.material : [o.material];
+    for (let mi = 0; mi < materials.length; mi++) {
+      const mat = materials[mi];
+      if (!mat.isMeshStandardMaterial && !mat.isMeshLambertMaterial && !mat.isMeshPhongMaterial) return;
+      const key = mat.uuid + '|' + (o.castShadow ? 1 : 0) + '|' + (o.receiveShadow ? 1 : 0);
+      if (!buckets.has(key)) buckets.set(key, { mat, castShadow: o.castShadow, receiveShadow: o.receiveShadow, geos: [] });
+      const src = o.geometry;
+      const geo = src.clone();
+      if (materials.length > 1) {
+        const groups = geo.groups.slice();
+        geo.clearGroups();
+        for (const grp of groups) if (grp.materialIndex === mi) geo.addGroup(grp.start, grp.count, 0);
+      }
+      geo.applyMatrix4(o.matrix);
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      buckets.get(key).geos.push(geo);
+    }
+  });
+  for (const { mat, castShadow, receiveShadow, geos } of buckets.values()) {
+    if (!geos.length) continue;
+    const merged = mergeGeos(geos);
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    mesh.frustumCulled = false;
+    mesh.userData.merged = true;
+    group.add(mesh);
+  }
+  for (const o of originals) {
+    if (o.parent) o.parent.remove(o);
+    if (o.geometry) o.geometry.dispose();
+  }
+  return group;
+}
+
 function buildDock() {
   const g = new THREE.Group();
   for (let i = 0; i < 22; i++) {
@@ -625,6 +812,7 @@ function buildDock() {
     g.add(box(23, 1.5, 220, M.plank, x, h + 2, 640));
     if (i % 3 === 0) for (const z of [540, 740]) g.add(cylinder(2.2, 2.6, 22, M.wood, x, 1, z, 6));
   }
+  mergeStaticGroup(g);
   worldProps.add(g);
 }
 function buildRuin() {
@@ -642,6 +830,7 @@ function buildRuin() {
     leaf.rotation.z = rnd(0.8, -0.8);
     g.add(leaf);
   }
+  mergeStaticGroup(g);
   worldProps.add(g);
 }
 function buildShipwreck() {
@@ -653,6 +842,7 @@ function buildShipwreck() {
   const mast = cylinder(1.8, 2.4, 74, M.wood, x + 10, y + 42, z, 6);
   mast.rotation.z = 0.5; g.add(mast);
   for (let i = 0; i < 8; i++) g.add(box(rnd(30, 12), 3, rnd(12, 5), M.plank, x + rnd(90, -90), y + rnd(8, 1), z + rnd(45, -45), rnd(TAU)));
+  mergeStaticGroup(g);
   worldProps.add(g);
 }
 function buildWatchtower() {
@@ -663,6 +853,7 @@ function buildWatchtower() {
   g.add(box(42, 4, 42, M.plank, c.x + 92, y + 59, c.z + 76));
   g.add(box(46, 3, 46, M.wood, c.x + 92, y + 79, c.z + 76));
   for (const dx of [-20, 20]) for (const dz of [-20, 20]) g.add(box(3, 18, 3, M.wood, c.x + 92 + dx, y + 69, c.z + 76 + dz));
+  mergeStaticGroup(g);
   worldProps.add(g);
 }
 function makeBeacon(color) {
@@ -678,23 +869,26 @@ function buildCamps() {
     const c = Object.assign({}, def, { index, enemies: [], barrels: [], cleared: false });
     const y = groundHeight(c.x, c.z);
     const g = new THREE.Group();
+    const s = new THREE.Group();
+    g.add(s);
     for (const [dx, dz, rot] of [[-48, 20, 0.35], [44, -18, -0.5], [10, 62, 0.1]]) {
       const tent = new THREE.Mesh(new THREE.ConeGeometry(30, 28, 4), index === 2 ? M.darkRock : M.cloth);
       tent.position.set(c.x + dx, groundHeight(c.x + dx, c.z + dz) + 14, c.z + dz);
       tent.rotation.y = rot + Math.PI / 4;
       tent.castShadow = true;
-      g.add(tent);
+      s.add(tent);
     }
     for (let i = 0; i < 5; i++) {
       const dx = rnd(70, -70), dz = rnd(70, -70);
-      g.add(box(rnd(18, 10), rnd(14, 8), rnd(18, 10), M.wood, c.x + dx, groundHeight(c.x + dx, c.z + dz) + 5, c.z + dz, rnd(TAU)));
+      s.add(box(rnd(18, 10), rnd(14, 8), rnd(18, 10), M.wood, c.x + dx, groundHeight(c.x + dx, c.z + dz) + 5, c.z + dz, rnd(TAU)));
     }
     const fx = c.x + 15, fz = c.z + 5, fy = groundHeight(fx, fz);
     for (let i = 0; i < 5; i++) {
       const log = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 32, 5), M.wood);
       log.position.set(fx, fy + 3, fz); log.rotation.set(Math.PI / 2, 0, (i / 5) * Math.PI);
-      g.add(log);
+      s.add(log);
     }
+    mergeStaticGroup(s);
     const flame = new THREE.Mesh(new THREE.ConeGeometry(9, 24, 6), M.ember);
     flame.position.set(fx, fy + 16, fz); g.add(flame);
     const light = new THREE.PointLight(0xff7a30, 34, 420, 2);
@@ -733,6 +927,8 @@ const player = {
 
 function addHitSphere(group, entity, y, radius, head) {
   const s = new THREE.Mesh(new THREE.SphereGeometry(radius, 8, 6), hitMat);
+  // Raycaster still tests hidden meshes in r160; skipping their draw saves 40+ calls.
+  s.visible = false;
   s.position.set(0, y, 0);
   s.userData.entity = entity;
   s.userData.head = !!head;
@@ -821,7 +1017,7 @@ function createPickup(x, z, type) {
                                 : new THREE.MeshStandardMaterial({ color: 0xffb14a, emissive: 0x8a4a10, emissiveIntensity: 0.6 });
   const core = new THREE.Mesh(new THREE.BoxGeometry(9, 9, 9), mat);
   g.add(core);
-  g.add(box(13, 2, 2, M.paper || M.canvas, 0, 0, 4.7));
+  g.add(box(13, 2, 2, M.canvas, 0, 0, 4.7));
   const p = { group: g, pos: vec(x, y, z), type, collected: false, phase: rnd(TAU) };
   scene.add(g); pickups.push(p);
   return p;
@@ -890,13 +1086,28 @@ function buildAdventurer() {
   scene.add(root);
   adventurer = { root, parts: groups };
 }
-function updateAdventurer() {
+function updateAdventurer(dt) {
   if (!adventurer) return;
+  const wasVisible = adventurer.root.visible;
   const visible = player.mode === 'foot';
   adventurer.root.visible = visible;
   if (!visible) return;
-  // player.pos is eye height; the Blender model's feet are at the ground.
-  adventurer.root.position.set(player.pos.x, player.pos.y - 1.7, player.pos.z);
+  // Sample the rotated boot footprint, not just the centre point. On ridges a
+  // single centre sample let one boot sink several metres into the mesh.
+  const c = Math.cos(player.yaw), s = Math.sin(player.yaw);
+  let highest = -Infinity;
+  for (const ox of [-12, 0, 12]) {
+    for (const oz of [-12, 0, 12]) {
+      const wx = player.pos.x + ox * c + oz * s;
+      const wz = player.pos.z - ox * s + oz * c;
+      highest = Math.max(highest, groundHeight(wx, wz));
+    }
+  }
+  const targetY = Math.max(player.pos.y - 1.7, highest) + 0.35;
+  // Rise quickly so boots never sink, settle gently when walking downhill.
+  const rate = targetY > adventurer.root.position.y ? 24 : 10;
+  const y = wasVisible ? lerp(adventurer.root.position.y, targetY, 1 - Math.exp(-dt * rate)) : targetY;
+  adventurer.root.position.set(player.pos.x, y, player.pos.z);
   adventurer.root.rotation.y = player.yaw;
   const walk = clamp(Math.hypot(player.vel.x, player.vel.z) / 14, 0, 1);
   const swing = Math.sin(player.phase * 9) * 0.55 * walk;
@@ -1056,7 +1267,24 @@ const tracers = [];
 const shockwaves = [];
 const pendingExplosions = [];
 const lavaBombs = [];
+const MAX_PARTICLES = 520;
 const particleGeo = new THREE.IcosahedronGeometry(1, 0);
+const particleInstGeo = particleGeo.clone();
+const particleAlpha = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES), 1);
+particleInstGeo.setAttribute('instanceAlpha', particleAlpha);
+const particleMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false });
+particleMat.onBeforeCompile = (shader) => {
+  shader.vertexShader = 'attribute float instanceAlpha;\nvarying float vAlpha;\n' +
+    shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvAlpha = instanceAlpha;');
+  shader.fragmentShader = 'varying float vAlpha;\n' +
+    shader.fragmentShader.replace('#include <dithering_fragment>', 'gl_FragColor.a *= vAlpha;\n#include <dithering_fragment>');
+};
+const particleColor = new THREE.Color();
+const particleMesh = new THREE.InstancedMesh(particleInstGeo, particleMat, MAX_PARTICLES);
+particleMesh.setColorAt(0, particleColor.set(0xffffff));
+particleMesh.count = 0;
+particleMesh.frustumCulled = false;
+scene.add(particleMesh);
 const particlePool = [];
 const ringGeo = new THREE.RingGeometry(0.82, 1, 32);
 ringGeo.rotateX(-Math.PI / 2);
@@ -1064,15 +1292,9 @@ let shakeAmount = 0;
 
 function addShake(amount) { shakeAmount = Math.min(2.6, shakeAmount + amount); }
 function spawnParticle(pos, vel, life, size, color, gravity = 0, opacity = 1) {
-  const max = Math.floor(520 * settings.particles / 100);
+  const max = Math.floor(MAX_PARTICLES * settings.particles / 100);
   if (particles.length >= max) return;
-  const m = particlePool.pop() || new THREE.Mesh(particleGeo, new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
-  m.material.color.set(color);
-  m.material.opacity = opacity;
-  m.visible = true;
-  m.position.copy(pos); m.scale.setScalar(size);
-  scene.add(m);
-  particles.push({ mesh: m, vel: vel.clone(), life, maxLife: life, size, base: opacity, gravity });
+  particles.push({ pos: pos.clone(), vel: vel.clone(), life, maxLife: life, size, color, base: opacity, gravity });
 }
 function spawnDust(pos, color = 0x9d8a68, count = 8) {
   for (let i = 0; i < count; i++) {
@@ -1122,12 +1344,26 @@ function updateParticles(dt) {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.life -= dt;
-    if (p.life <= 0) { scene.remove(p.mesh); particlePool.push(p.mesh); particles.splice(i, 1); continue; }
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
     p.vel.y -= p.gravity * dt;
-    p.mesh.position.addScaledVector(p.vel, dt);
-    const k = p.life / p.maxLife;
-    p.mesh.scale.setScalar(p.size * (0.45 + 0.55 * k));
-    p.mesh.material.opacity = p.base * k;
+    p.pos.addScaledVector(p.vel, dt);
+  }
+  // One instanced draw replaces up to 520 individual meshes/materials.
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i], k = clamp(p.life / p.maxLife, 0, 1);
+    dummy.position.copy(p.pos);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(p.size * (0.45 + 0.55 * k));
+    dummy.updateMatrix();
+    particleMesh.setMatrixAt(i, dummy.matrix);
+    particleMesh.setColorAt(i, particleColor.set(p.color));
+    particleAlpha.array[i] = p.base * k;
+  }
+  particleMesh.count = particles.length;
+  if (particles.length) {
+    particleMesh.instanceMatrix.needsUpdate = true;
+    if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+    particleAlpha.needsUpdate = true;
   }
   for (let i = tracers.length - 1; i >= 0; i--) {
     const t = tracers[i]; t.life -= dt;
@@ -1230,6 +1466,7 @@ function updateEnvironment(dt, inMenu = false) {
   skyMat.uniforms.uBottom.value.copy(colA.set(0x050a0d).lerp(colB.set(0x244650), dayFactor));
   waterMat.uniforms.uDay.value = dayFactor;
   waterMat.uniforms.uTime.value += dt;
+  waterMat.uniforms.uSunDir.value.copy(sunDir);
 
   scene.fog.color.copy(colA.copy(fogNight).lerp(fogDawn, 1 - smoothstep(0.0, 0.32, Math.abs(elevation))));
   scene.fog.color.lerp(fogDay, smoothstep(0.12, 0.55, elevation));
@@ -1275,9 +1512,13 @@ function updateEnvironment(dt, inMenu = false) {
     c.position.x += c.userData.speed * dt * (1 + weather.intensity * 1.5);
     if (c.position.x > 21000) c.position.x = -21000;
   }
+  let activeLights = 0;
   for (const f of fireLights) {
     f.phase += dt * 7;
     f.light.intensity = (f.light.userData.base || (f.light.userData.base = f.light.intensity)) * (0.78 + 0.22 * Math.sin(f.phase));
+    f.light.visible = fireLightsAllowed && activeLights < 3 &&
+      dist2(f.light.getWorldPosition(lightScratch), camera.position) < 900;
+    if (f.light.visible) activeLights++;
     if (f.flame) f.flame.scale.set(0.9 + 0.15 * Math.sin(f.phase * 1.7), 0.88 + 0.2 * Math.sin(f.phase), 0.9 + 0.15 * Math.cos(f.phase));
   }
   for (const b of birds) {
@@ -1313,14 +1554,17 @@ function updateEnvironment(dt, inMenu = false) {
 /* ---------- movement and vehicles ---------- */
 const keys = Object.create(null);
 const raycaster = new THREE.Raycaster();
-const camRaycaster = new THREE.Raycaster();
 function hasLineOfSight(from, to) {
-  const dir = to.clone().sub(from);
-  const len = dir.length();
+  const dx = to.x - from.x, dz = to.z - from.z;
+  const len = Math.hypot(dx, dz);
   if (len < 2) return true;
-  raycaster.set(from, dir.divideScalar(len));
-  raycaster.far = len - 4;
-  return raycaster.intersectObject(terrain, false).length === 0;
+  const steps = Math.min(40, Math.max(4, Math.ceil(len / 26)));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const x = from.x + dx * t, z = from.z + dz * t;
+    if (lerp(from.y, to.y, t) < Math.max(groundHeight(x, z), 0) + 2) return false;
+  }
+  return true;
 }
 const forwardFromYaw = (y) => vec(-Math.sin(y), 0, -Math.cos(y));
 const rightFromYaw = (y) => vec(Math.cos(y), 0, -Math.sin(y));
@@ -1362,6 +1606,7 @@ function enterVehicle(mode) {
     player.speed = 74; player.throttle = 1; player.airPitch = 0;
   }
   player.mode = mode;
+  camTransition = 1;
   player.vel.set(0, 0, 0);
   player.bank = 0;
   player.grounded = false;
@@ -1375,6 +1620,7 @@ function exitVehicle() {
   const nx = group.position.x + r.x * 12, nz = group.position.z + r.z * 12;
   player.pos.set(nx, Math.max(groundHeight(nx, nz) + 1.7, group.position.y + 2), nz);
   player.mode = 'foot';
+  camTransition = 1;
   player.speed = 0; player.throttle = 0; player.vel.set(0, 0, 0);
   player.bank = 0; player.airPitch = 0; player.grounded = false;
   setVehicleVisibility();
@@ -1500,6 +1746,8 @@ function updatePlayer(dt) {
   }
 }
 
+let camTransition = 0;
+const camLook = vec(0, 0, 0);
 function cameraFloorAt(x, z) { return Math.max(groundHeight(x, z), 0) + 5; }
 function keepCameraAboveWorld() {
   const floor = cameraFloorAt(camera.position.x, camera.position.z);
@@ -1514,8 +1762,14 @@ function updateCamera(dt) {
   }
   const shake = shakeAmount * settings.shake / 100;
   const jitter = vec(rnd(shake, -shake), rnd(shake, -shake) * 0.6, rnd(shake, -shake));
+  // A mode change eases between two very different rigs instead of snapping.
+  const switching = camTransition > 0;
+  camTransition = Math.max(0, camTransition - dt);
+  const ease = switching ? 2.8 : 1;
+  let look;
   if (player.mode === 'foot') {
-    // Third-person orbit. The camera is pulled in before terrain can swallow it.
+    // Third-person orbit. Cheap height-field marching replaces a 165k-triangle
+    // raycast, so terrain collision costs the same on every machine.
     const cp = Math.cos(player.pitch);
     const orbit = vec(-Math.sin(player.yaw) * cp, Math.sin(player.pitch), -Math.cos(player.yaw) * cp);
     const pivot = player.pos.clone().add(vec(0, 30, 0));
@@ -1525,30 +1779,34 @@ function updateCamera(dt) {
     const len = toCam.length();
     if (len > 0.5) {
       toCam.divideScalar(len);
-      camRaycaster.set(pivot, toCam);
-      camRaycaster.far = len;
-      const hit = camRaycaster.intersectObject(terrain, false)[0];
-      if (hit) desired.copy(pivot).addScaledVector(toCam, Math.max(2.5, hit.distance - 3));
+      const hitDist = heightRayDistance(pivot, toCam, len, 3);
+      if (hitDist < len) desired.copy(pivot).addScaledVector(toCam, Math.max(2.5, hitDist - 1));
     }
     desired.y = Math.max(desired.y, cameraFloorAt(desired.x, desired.z));
-    camera.position.lerp(desired, 1 - Math.exp(-dt * 12));
+    camera.position.lerp(desired, 1 - Math.exp(-dt * 12 / ease));
     camera.position.add(jitter.multiplyScalar(0.25));
     keepCameraAboveWorld();
-    camera.lookAt(camera.position.clone().addScaledVector(orbit, 120));
+    look = camera.position.clone().addScaledVector(orbit, 120);
   } else {
     const dist = settings.followDistance * (player.mode === 'plane' ? 0.72 : player.mode === 'glider' ? 0.42 : 0.25);
     const height = player.mode === 'plane' ? 17 : player.mode === 'glider' ? 10 : 7;
     const dir = forwardFromYaw(player.yaw);
     const desired = player.pos.clone().addScaledVector(dir, -dist).add(vec(0, height, 0));
-    camera.position.lerp(desired, 1 - Math.exp(-dt * 5.5));
+    desired.y = Math.max(desired.y, cameraFloorAt(desired.x, desired.z));
+    camera.position.lerp(desired, 1 - Math.exp(-dt * 5.5 / ease));
     camera.position.add(jitter.multiplyScalar(0.35));
     keepCameraAboveWorld();
-    const look = player.pos.clone().addScaledVector(dir, 34).add(vec(0, player.mode === 'plane' ? 8 : 5, 0));
-    camera.lookAt(look);
+    look = player.pos.clone().addScaledVector(dir, 34).add(vec(0, 8 + player.airPitch * 55, 0));
   }
+  look.y = Math.max(look.y, cameraFloorAt(look.x, look.z));
+  camLook.lerp(look, 1 - Math.exp(-dt * (switching ? 3.5 : 12)));
+  camera.lookAt(camLook);
   const targetFov = settings.fov + (player.mode === 'plane' ? player.speed / 14 : player.mode === 'buggy' ? Math.abs(player.speed) / 12 : 0);
-  camera.fov = lerp(camera.fov, targetFov, 1 - Math.exp(-dt * 3));
-  camera.updateProjectionMatrix();
+  const nextFov = lerp(camera.fov, targetFov, 1 - Math.exp(-dt * 3));
+  if (Math.abs(nextFov - camera.fov) > 0.01) {
+    camera.fov = nextFov;
+    camera.updateProjectionMatrix();
+  }
 }
 
 /* ---------- combat ---------- */
@@ -1573,9 +1831,11 @@ function shoot() {
     const e = h.object.userData.entity;
     return e && !(e.dead || e.exploded);
   });
-  const terrainHit = raycaster.intersectObject(terrain, false)[0];
   let best = hits[0] || null;
-  if (terrainHit && (!best || terrainHit.distance < best.distance)) best = terrainHit;
+  const terrainDist = heightRayDistance(camera.position, dir, 1800, 0);
+  if (terrainDist < 1800 && (!best || terrainDist < best.distance)) {
+    best = { distance: terrainDist, point: camera.position.clone().addScaledVector(dir, terrainDist), object: null };
+  }
   const point = best ? best.point.clone() : camera.position.clone().addScaledVector(dir, 1400);
   let muzzle = camera.position.clone().addScaledVector(dir, 3).addScaledVector(rightFromYaw(player.yaw), 0.5).add(vec(0, -0.6, 0));
   if (player.mode === 'foot' && adventurer) {
@@ -1584,7 +1844,7 @@ function shoot() {
   }
   spawnTracer(muzzle, point);
   spawnParticle(muzzle, vec(rnd(5, -5), rnd(5, -2), rnd(5, -5)), 0.08, 2.2, 0xffd27a, 0, 0.9);
-  if (best && best.object.userData.entity) {
+  if (best && best.object && best.object.userData.entity) {
     const ent = best.object.userData.entity;
     if (ent.kind === 'smuggler' || ent.kind === 'boar') damageEnemy(ent, best.object.userData.head ? 72 : 34);
     else explodeBarrel(ent);
@@ -1773,6 +2033,8 @@ let lastTime = performance.now();
 let fpsSmooth = 60;
 let lowFpsTime = 0;
 let highFpsTime = 0;
+let qualityCooldown = 0;
+let autoQualityStep = 0;
 let hintTimer = 0;
 let hintLockUntil = 0;
 let hudTick = 0;
@@ -1796,8 +2058,11 @@ function toast(text, type = '', sub = '') {
 function showHint(text, duration = 2.4, priority = false) {
   if (!settings.hints) return;
   const el = $('hint');
-  el.textContent = text;
-  el.classList.remove('hidden');
+  // Refreshing the same hint every 0.35 s restarted its fade animation.
+  if (el.textContent !== text || el.classList.contains('hidden')) {
+    el.textContent = text;
+    el.classList.remove('hidden');
+  }
   hintTimer = duration;
   if (priority) hintLockUntil = performance.now() + duration * 1000;
 }
@@ -1914,17 +2179,19 @@ function resetWorld() {
     }
     arr.length = 0;
   }
+  particleMesh.count = 0;
   dayTime = 0.31; weather.mode = 'clear'; weather.intensity = 0; weather.target = 0; weather.timer = 88; weather.flash = 0;
   lavaTimer = 16;
   $('finalBanner').classList.add('hidden');
   $('damageFlash').style.opacity = '0';
   updateObjectives();
-  updateCamera(1);
 }
 function startGame() {
   initAudio();
   resetWorld();
   gameState = 'playing';
+  camTransition = 0;
+  updateCamera(1);
   showScreen('playing');
   const load = $('loading');
   if (load && load.parentNode) load.parentNode.removeChild(load);
@@ -2058,23 +2325,35 @@ function contextualHint() {
     showHint(player.speed < 55 ? 'W THROTTLE TO TAKE OFF · ↑↓ PITCH · E EXIT' : '↑ CLIMB · ↓ DIVE · A/D TURN · E EXIT', 0.5);
   }
 }
+const hudCache = Object.create(null);
+function setHudText(id, value) {
+  if (hudCache[id] === value) return;
+  hudCache[id] = value;
+  $(id).textContent = value;
+}
+function setHudWidth(id, value) {
+  const key = id + ':width';
+  if (hudCache[key] === value) return;
+  hudCache[key] = value;
+  $(id).style.width = value;
+}
 function updateHUD(dt) {
   hudTick += dt;
   const hrs = Math.floor(dayTime * 24), mins = Math.floor(((dayTime * 24) % 1) * 60);
-  $('clock').textContent = fmt2(hrs) + ':' + fmt2(mins);
-  $('period').textContent = dayFactor > 0.72 ? 'DAY' : dayFactor > 0.22 ? (dayTime < 0.5 ? 'DAWN' : 'DUSK') : 'NIGHT';
-  $('weather').textContent = weather.mode.toUpperCase() + (weather.intensity > 0.1 ? ' ' + Math.round(weather.intensity * 100) + '%' : '');
-  $('fps').textContent = Math.round(fpsSmooth) + ' FPS';
-  $('healthBar').style.width = player.health + '%';
-  $('healthNum').textContent = Math.max(0, Math.round(player.health));
-  $('ammoBar').style.width = (player.ammo / MAG_SIZE * 100) + '%';
-  $('ammoNum').textContent = player.ammo + ' / ' + player.reserve;
-  $('vehicleTag').textContent = player.mode === 'foot' ? 'ON FOOT' : player.mode.toUpperCase();
+  setHudText('clock', fmt2(hrs) + ':' + fmt2(mins));
+  setHudText('period', dayFactor > 0.72 ? 'DAY' : dayFactor > 0.22 ? (dayTime < 0.5 ? 'DAWN' : 'DUSK') : 'NIGHT');
+  setHudText('weather', weather.mode.toUpperCase() + (weather.intensity > 0.1 ? ' ' + Math.round(weather.intensity * 100) + '%' : ''));
+  setHudText('fps', Math.round(fpsSmooth) + ' FPS');
+  setHudWidth('healthBar', Math.round(player.health) + '%');
+  setHudText('healthNum', Math.max(0, Math.round(player.health)));
+  setHudWidth('ammoBar', (player.ammo / MAG_SIZE * 100).toFixed(1) + '%');
+  setHudText('ammoNum', player.ammo + ' / ' + player.reserve);
+  setHudText('vehicleTag', player.mode === 'foot' ? 'ON FOOT' : player.mode.toUpperCase());
   const status = player.mode === 'foot' ? 'WASD move · SHIFT sprint · LMB fire · R reload'
     : player.mode === 'buggy' ? 'WASD drive · SHIFT boost · SPACE brake · E exit'
     : player.mode === 'glider' ? 'W dive · S climb · A/D bank · E exit'
     : 'W throttle · ↑↓ pitch · A/D turn · E exit';
-  $('statusLine').textContent = player.reloadTimer > 0 ? 'RELOADING…' : status;
+  setHudText('statusLine', player.reloadTimer > 0 ? 'RELOADING…' : status);
   if (hintTimer > 0) { hintTimer -= dt; if (hintTimer <= 0) $('hint').classList.add('hidden'); }
   if (hudTick > 0.35) {
     hudTick = 0;
@@ -2082,22 +2361,44 @@ function updateHUD(dt) {
     contextualHint();
     if (gameState === 'playing') updateObjectives();
   }
-  if (settings.autoQuality && gameState === 'playing') {
-    if (fpsSmooth < 28) lowFpsTime += dt; else lowFpsTime = Math.max(0, lowFpsTime - dt * 0.5);
-    if (fpsSmooth > 55) highFpsTime += dt; else highFpsTime = Math.max(0, highFpsTime - dt);
-    if (lowFpsTime > 5 && settings.renderScale > 55) {
+}
+
+function updateAutoQuality(rawDt) {
+  if (!settings.autoQuality) { lowFpsTime = 0; highFpsTime = 0; return; }
+  qualityCooldown = Math.max(0, qualityCooldown - rawDt);
+  // Real elapsed time matters here: clamped dt made detection slow at low FPS.
+  if (fpsSmooth < 30) lowFpsTime += rawDt; else lowFpsTime = Math.max(0, lowFpsTime - rawDt);
+  if (fpsSmooth > 58) highFpsTime += rawDt; else highFpsTime = 0;
+  let changed = '';
+  if (lowFpsTime > 4 && qualityCooldown <= 0) {
+    if (settings.renderScale > 50) {
       settings.renderScale = Math.max(50, settings.renderScale - 10);
-      applySettings();
-      if (gameState === 'panel') renderSettings();
-      toast('AUTO QUALITY — RENDER SCALE ' + settings.renderScale + '%', 'good', 'Change this in Settings');
-      lowFpsTime = 0; highFpsTime = 0;
-    } else if (highFpsTime > 12 && settings.renderScale < 100) {
-      settings.renderScale = Math.min(100, settings.renderScale + 10);
-      applySettings();
-      if (gameState === 'panel') renderSettings();
-      toast('AUTO QUALITY — RENDER SCALE ' + settings.renderScale + '%', 'good', 'Performance recovered');
-      highFpsTime = 0;
+      autoQualityStep++;
+      changed = 'RENDER SCALE ' + settings.renderScale + '%';
+    } else if (settings.vegetation > 30) {
+      settings.vegetation = Math.max(30, settings.vegetation - 15);
+      changed = 'VEGETATION ' + settings.vegetation + '%';
+    } else if (settings.particles > 30) {
+      settings.particles = Math.max(30, settings.particles - 15);
+      changed = 'PARTICLES ' + settings.particles + '%';
+    } else if (settings.shadows) {
+      settings.shadows = false;
+      changed = 'SHADOWS OFF';
+    } else if (settings.rain) {
+      settings.rain = false;
+      changed = 'RAIN OFF';
     }
+    if (changed) {
+      applySettings();
+      if (gameState === 'playing') toast('AUTO QUALITY — ' + changed, 'good', 'Adjust in Settings');
+      lowFpsTime = 0; highFpsTime = 0; qualityCooldown = 6;
+    } else lowFpsTime = 0;
+  } else if (highFpsTime > 14 && qualityCooldown <= 0 && autoQualityStep > 0) {
+    autoQualityStep--;
+    settings.renderScale = Math.min(100, settings.renderScale + 10);
+    applySettings();
+    if (gameState === 'playing') toast('AUTO QUALITY — RENDER SCALE ' + settings.renderScale + '%', 'good', 'Performance recovered');
+    highFpsTime = 0; qualityCooldown = 10;
   }
 }
 
@@ -2250,9 +2551,10 @@ function animate(now) {
   const dt = Math.min(0.05, rawDt);
   lastTime = now;
   fpsSmooth = lerp(fpsSmooth, 1 / rawDt, 0.08);
+  updateAutoQuality(Math.min(0.5, rawDt));
   if (gameState === 'playing') {
     updatePlayer(dt);
-    updateAdventurer();
+    updateAdventurer(dt);
     updateEnemies(dt);
     updatePickups(dt);
     updateParticles(dt);
