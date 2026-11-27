@@ -1080,7 +1080,7 @@ const player = {
   speed: 0, throttle: 0, bank: 0, airPitch: 0,
   gliderUnlocked: false, planeUnlocked: false, finalComplete: false,
   glideDistance: 0, planeDistance: 0, kills: 0, wildlifeKills: 0,
-  paused: false, reloadTimer: 0, fireTimer: 0, aiming: false
+  paused: false, reloadTimer: 0, fireTimer: 0, aiming: false, sprinting: false
 };
 
 function addHitSphere(group, entity, y, radius, head) {
@@ -1281,17 +1281,18 @@ function updateAdventurer(dt) {
   const y = wasVisible ? lerp(adventurer.root.position.y, targetY, 1 - Math.exp(-dt * rate)) : targetY;
   const speed = Math.hypot(player.vel.x, player.vel.z);
   const walk = clamp(speed / 16, 0, 1);
-  const bob = Math.abs(Math.sin(player.phase * 17)) * 0.16 * walk;
+  const sprintBoost = clamp((speed - 16) / 16, 0, 1);
+  const bob = Math.abs(Math.sin(player.phase * 17)) * (0.16 + 0.08 * sprintBoost) * walk;
   adventurer.root.position.set(player.pos.x, y + bob, player.pos.z);
   adventurer.root.rotation.set(0, player.yaw, 0);
-  const swing = Math.sin(player.phase * 9) * 0.55 * walk;
+  const swing = Math.sin(player.phase * 9) * (0.55 + 0.22 * sprintBoost) * walk;
   const p = adventurer.parts;
   if (p.armL) p.armL.rotation.x = swing;
   if (p.armR) p.armR.rotation.x = -swing;
   if (p.legL) p.legL.rotation.x = -swing;
   if (p.legR) p.legR.rotation.x = swing;
   const localX = player.vel.x * c - player.vel.z * s;
-  const lean = clamp(localX * 0.005, -0.10, 0.10);
+  const lean = clamp(localX * (0.005 + 0.003 * sprintBoost), -0.16, 0.16);
   if (p.torso) p.torso.rotation.z = lerp(p.torso.rotation.z, -lean, 1 - Math.exp(-dt * 8));
   if (p.head) p.head.rotation.x = lerp(p.head.rotation.x, clamp(-player.pitch * 0.3, -0.22, 0.22), 1 - Math.exp(-dt * 8));
 }
@@ -1731,6 +1732,20 @@ function updateEnvironment(dt, inMenu = false) {
 
 /* ---------- movement and vehicles ---------- */
 const keys = Object.create(null);
+function inputCode(e) {
+  if (e.code && e.code !== 'Unidentified') return e.code;
+  const k = e.key;
+  if (!k) return '';
+  if (k === ' ') return 'Space';
+  if (k === 'Shift') return 'ShiftLeft';
+  if (k === 'Control') return 'ControlLeft';
+  if (k === 'Alt') return 'AltLeft';
+  if (k === 'Escape') return 'Escape';
+  if (k.startsWith('Arrow')) return k;
+  if (k.length === 1 && /[a-z]/i.test(k)) return 'Key' + k.toUpperCase();
+  if (k.length === 1 && /[0-9]/.test(k)) return 'Digit' + k;
+  return k;
+}
 const raycaster = new THREE.Raycaster();
 function hasLineOfSight(from, to) {
   const dx = to.x - from.x, dz = to.z - from.z;
@@ -1784,6 +1799,7 @@ function enterVehicle(mode) {
     player.speed = 74; player.throttle = 1; player.airPitch = 0;
   }
   player.mode = mode;
+  player.sprinting = false;
   camTransition = 1;
   player.vel.set(0, 0, 0);
   player.bank = 0;
@@ -1798,6 +1814,7 @@ function exitVehicle() {
   const nx = group.position.x + r.x * 12, nz = group.position.z + r.z * 12;
   player.pos.set(nx, Math.max(groundHeight(nx, nz) + EYE_HEIGHT, group.position.y + 2), nz);
   player.mode = 'foot';
+  player.sprinting = false;
   camTransition = 1;
   player.speed = 0; player.throttle = 0; player.vel.set(0, 0, 0);
   player.bank = 0; player.airPitch = 0; player.grounded = false;
@@ -1818,7 +1835,8 @@ function updatePlayer(dt) {
     }
   }
   const f = forwardFromYaw(player.yaw), r = rightFromYaw(player.yaw);
-  player.phase += dt;
+  const moveSpeed = Math.hypot(player.vel.x, player.vel.z);
+  player.phase += dt * (1 + clamp(moveSpeed / 32, 0, 1) * 0.75);
 
   if (player.mode === 'foot') {
     const mx = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
@@ -1826,7 +1844,8 @@ function updatePlayer(dt) {
     const wish = f.clone().multiplyScalar(mz).add(r.clone().multiplyScalar(mx));
     if (wish.lengthSq() > 0) wish.normalize();
     const sprint = keys.ShiftLeft || keys.ShiftRight;
-    let speed = sprint ? 28 : 16;
+    player.sprinting = sprint && wish.lengthSq() > 0;
+    let speed = sprint ? 32 : 16;
     if (groundHeight(player.pos.x, player.pos.z) < 4) speed *= 0.7;
     const target = wish.multiplyScalar(speed);
     const k = 1 - Math.exp(-dt * 11);
@@ -1838,6 +1857,9 @@ function updatePlayer(dt) {
     player.pos.addScaledVector(player.vel, dt);
     const ground = Math.max(groundHeight(player.pos.x, player.pos.z), 0.5) + EYE_HEIGHT;
     if (player.pos.y < ground) { player.pos.y = ground; player.vel.y = 0; player.grounded = true; }
+    if (player.sprinting && player.grounded && rng() < dt * 9) {
+      spawnDust(player.pos.clone().add(vec(0, -EYE_HEIGHT + 1, 0)), groundHeight(player.pos.x, player.pos.z) < 5 ? 0xbed7d8 : 0x9d8a68, 2);
+    }
     updateDynamicColliders();
     resolveFootCollisions(prevX, prevZ);
   } else if (player.mode === 'buggy') {
@@ -1986,6 +2008,7 @@ function updateCamera(dt) {
   camera.lookAt(camLook);
   const targetFov = settings.fov
     + (player.mode === 'plane' ? player.speed / 14 : player.mode === 'buggy' ? Math.abs(player.speed) / 12 : 0)
+    + (player.mode === 'foot' && player.sprinting && !player.aiming ? 4 : 0)
     - (player.mode === 'foot' && player.aiming && settings.aim ? 8 : 0);
   const nextFov = lerp(camera.fov, targetFov, 1 - Math.exp(-dt * 3));
   if (Math.abs(nextFov - camera.fov) > 0.01) {
@@ -2357,6 +2380,7 @@ function resetWorld() {
   player.pos.set(SPAWN.x, SPAWN.y + EYE_HEIGHT, SPAWN.z);
   player.vel.set(0, 0, 0);
   player.aiming = false;
+  player.sprinting = false;
   player.yaw = Math.atan2(SPAWN.x, SPAWN.z);
   player.pitch = -0.04;
   player.health = 100; player.ammo = MAG_SIZE; player.reserve = 180;
@@ -2589,7 +2613,8 @@ function updateHUD(dt) {
   setHudText('vehicleTag', player.mode === 'foot' ? 'ON FOOT' : player.mode.toUpperCase());
   const crosshair = $('crosshair');
   if (crosshair.classList.contains('aiming') !== (player.aiming && settings.aim)) crosshair.classList.toggle('aiming', player.aiming && settings.aim);
-  const status = player.mode === 'foot' ? 'WASD move · SHIFT sprint · RMB aim · LMB fire · R reload'
+  const status = player.mode === 'foot'
+    ? (player.sprinting ? 'SPRINTING · RMB aim · LMB fire · R reload' : 'WASD move · SHIFT sprint · RMB aim · LMB fire · R reload')
     : player.mode === 'buggy' ? 'WASD drive · SHIFT boost · SPACE brake · E exit'
     : player.mode === 'glider' ? 'W dive · S climb · A/D bank · E exit'
     : 'W throttle · ↑↓ pitch · A/D turn · E exit';
@@ -2704,25 +2729,26 @@ $('panelContent').addEventListener('input', (e) => {
   applySettings();
 });
 window.addEventListener('keydown', (e) => {
-  keys[e.code] = true;
+  const code = inputCode(e);
+  keys[code] = true;
   initAudio();
-  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) && gameState === 'playing') e.preventDefault();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) && gameState === 'playing') e.preventDefault();
   if (e.repeat) return;
-  if (e.code === 'Escape') {
+  if (code === 'Escape') {
     if (gameState === 'playing') openPause();
     else if (gameState === 'paused') { if (performance.now() >= pauseGuardUntil) resume(); }
     else if (gameState === 'panel') closePanel();
     return;
   }
   if (gameState !== 'playing') return;
-  if (e.code === 'KeyE') exitVehicle();
-  else if (e.code === 'KeyB') enterVehicle('buggy');
-  else if (e.code === 'KeyG') enterVehicle('glider');
-  else if (e.code === 'KeyF') enterVehicle('plane');
-  else if (e.code === 'KeyR') reload();
-  else if (/^Digit[1-5]$/.test(e.code)) {
+  if (code === 'KeyE') exitVehicle();
+  else if (code === 'KeyB') enterVehicle('buggy');
+  else if (code === 'KeyG') enterVehicle('glider');
+  else if (code === 'KeyF') enterVehicle('plane');
+  else if (code === 'KeyR') reload();
+  else if (/^Digit[1-5]$/.test(code)) {
     const names = ['Low', 'Medium', 'High', 'Epic', 'Cinematic'];
-    settings.quality = names[Number(e.code.slice(-1)) - 1];
+    settings.quality = names[Number(code.slice(-1)) - 1];
     const q = QUALITY[settings.quality];
     settings.vegetation = q.veg; settings.particles = q.particles;
     settings.renderScale = settings.quality === 'Low' ? 60 : settings.quality === 'Medium' ? 80 : 100;
@@ -2730,7 +2756,7 @@ window.addEventListener('keydown', (e) => {
     toast('QUALITY — ' + settings.quality.toUpperCase(), 'good');
   }
 });
-window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+window.addEventListener('keyup', (e) => { keys[inputCode(e)] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; clearMouseState(); });
 function applyLook(dx, dy) {
   const s = settings.sensitivity / 100;
