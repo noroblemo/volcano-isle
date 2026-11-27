@@ -1,6 +1,6 @@
 # Volcano Isle — 3D browser game
 
-A compact, offline, open-world browser game built with vendored Three.js. No account, no download, no build step.
+A compact, offline, open-world browser game built with vendored Three.js. Third-person on-foot exploration with an original fedora-wearing adventurer modelled in Blender. No account, no download, no build step.
 
 ## Run
 
@@ -54,13 +54,18 @@ Press **1–5** in game for quick quality presets. **Auto quality** lowers rende
 - Smugglers, wild boars, explosive fuel barrels and pickups
 - Day/night cycle, clear/rain/storm weather, clouds, birds, smoke and volcanic bombs
 - Minimap, objective beacons, HUD, notifications, pause menu and persistent settings
+- Third-person over-the-shoulder camera that pulls in near slopes and stays above terrain
+- Original fedora-wearing, satchel-and-whip adventurer model generated in Blender
 
-Everything is procedural and local: `vendor/three.min.js` and the two font families are included, so the game works offline.
+Everything is procedural and local: `vendor/three.min.js`, the two font families and the Blender-built character are included, so the game works offline.
 
 ## Files
 
 - `index.html` — UI and canvas
 - `styles.css` — Pacenote-Rally-inspired interface
 - `game.js` — world, gameplay, vehicles, weather and UI
+- `assets/adventurer.blend` — editable Blender source for the adventurer
+- `assets/adventurer.js` / `.json` — exported character used by the game
+- `tools/make_adventurer.py` — headless Blender script that rebuilds the model
 - `serve.ps1` — optional tiny local server
 - `vendor/` — Three.js and fonts

@@ -848,6 +848,65 @@ function buildEntities() {
   createPickup(-1050, 1740, 'health');
 }
 
+/* ---------- adventurer model (built in Blender) ---------- */
+let adventurer = null;
+function buildAdventurer() {
+  const data = window.ADVENTURER_MODEL;
+  if (!data || !data.parts || !data.parts.length) return;
+  const root = new THREE.Group();
+  const groups = Object.create(null);
+  const defs = Object.create(null);
+  for (const part of data.parts) {
+    defs[part.name] = part;
+    const g = new THREE.Group();
+    g.position.set(part.pivot[0], part.pivot[1], part.pivot[2]);
+    const flat = [];
+    for (const v of part.v) flat.push(v[0], v[1], v[2]);
+    const indices = [];
+    for (const face of part.f) for (const i of face) indices.push(i);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(flat, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: new THREE.Color(part.color), roughness: 0.92, flatShading: true
+    }));
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    g.add(mesh);
+    groups[part.name] = g;
+  }
+  for (const part of data.parts) {
+    const group = groups[part.name];
+    if (part.parent && groups[part.parent]) {
+      const p = defs[part.parent].pivot;
+      group.position.set(part.pivot[0] - p[0], part.pivot[1] - p[1], part.pivot[2] - p[2]);
+      groups[part.parent].add(group);
+    } else {
+      root.add(group);
+    }
+  }
+  root.visible = false;
+  scene.add(root);
+  adventurer = { root, parts: groups };
+}
+function updateAdventurer() {
+  if (!adventurer) return;
+  const visible = player.mode === 'foot';
+  adventurer.root.visible = visible;
+  if (!visible) return;
+  // player.pos is eye height; the Blender model's feet are at the ground.
+  adventurer.root.position.set(player.pos.x, player.pos.y - 1.7, player.pos.z);
+  adventurer.root.rotation.y = player.yaw;
+  const walk = clamp(Math.hypot(player.vel.x, player.vel.z) / 14, 0, 1);
+  const swing = Math.sin(player.phase * 9) * 0.55 * walk;
+  const p = adventurer.parts;
+  if (p.armL) p.armL.rotation.x = swing;
+  if (p.armR) p.armR.rotation.x = -swing;
+  if (p.legL) p.legL.rotation.x = -swing;
+  if (p.legR) p.legR.rotation.x = swing;
+}
+
 /* ---------- vehicles ---------- */
 const vehicles = {};
 function buildVehicles() {
@@ -1254,6 +1313,7 @@ function updateEnvironment(dt, inMenu = false) {
 /* ---------- movement and vehicles ---------- */
 const keys = Object.create(null);
 const raycaster = new THREE.Raycaster();
+const camRaycaster = new THREE.Raycaster();
 function hasLineOfSight(from, to) {
   const dir = to.clone().sub(from);
   const len = dir.length();
@@ -1272,6 +1332,7 @@ function setVehicleVisibility() {
   vehicles.buggy.group.visible = true;
   vehicles.glider.group.visible = !!vehicles.glider.deployed;
   vehicles.plane.group.visible = !!vehicles.plane.deployed;
+  if (adventurer) adventurer.root.visible = player.mode === 'foot';
 }
 function enterVehicle(mode) {
   if (player.mode === mode) return;
@@ -1439,6 +1500,11 @@ function updatePlayer(dt) {
   }
 }
 
+function cameraFloorAt(x, z) { return Math.max(groundHeight(x, z), 0) + 5; }
+function keepCameraAboveWorld() {
+  const floor = cameraFloorAt(camera.position.x, camera.position.z);
+  if (camera.position.y < floor) camera.position.y = floor;
+}
 function updateCamera(dt) {
   if (gameState === 'menu' || (gameState === 'panel' && panelReturn === 'menu')) {
     const t = performance.now() * 0.000052;
@@ -1449,9 +1515,26 @@ function updateCamera(dt) {
   const shake = shakeAmount * settings.shake / 100;
   const jitter = vec(rnd(shake, -shake), rnd(shake, -shake) * 0.6, rnd(shake, -shake));
   if (player.mode === 'foot') {
-    const bob = player.grounded ? Math.sin(player.phase * 10) * Math.min(0.22, player.vel.length() / 140) : 0;
-    camera.position.copy(player.pos).add(vec(0, bob, 0)).add(jitter.multiplyScalar(0.25));
-    camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
+    // Third-person orbit. The camera is pulled in before terrain can swallow it.
+    const cp = Math.cos(player.pitch);
+    const orbit = vec(-Math.sin(player.yaw) * cp, Math.sin(player.pitch), -Math.cos(player.yaw) * cp);
+    const pivot = player.pos.clone().add(vec(0, 30, 0));
+    const dist = settings.followDistance * 0.38;
+    const desired = pivot.clone().addScaledVector(orbit, -dist).addScaledVector(rightFromYaw(player.yaw), 4);
+    const toCam = desired.clone().sub(pivot);
+    const len = toCam.length();
+    if (len > 0.5) {
+      toCam.divideScalar(len);
+      camRaycaster.set(pivot, toCam);
+      camRaycaster.far = len;
+      const hit = camRaycaster.intersectObject(terrain, false)[0];
+      if (hit) desired.copy(pivot).addScaledVector(toCam, Math.max(2.5, hit.distance - 3));
+    }
+    desired.y = Math.max(desired.y, cameraFloorAt(desired.x, desired.z));
+    camera.position.lerp(desired, 1 - Math.exp(-dt * 12));
+    camera.position.add(jitter.multiplyScalar(0.25));
+    keepCameraAboveWorld();
+    camera.lookAt(camera.position.clone().addScaledVector(orbit, 120));
   } else {
     const dist = settings.followDistance * (player.mode === 'plane' ? 0.72 : player.mode === 'glider' ? 0.42 : 0.25);
     const height = player.mode === 'plane' ? 17 : player.mode === 'glider' ? 10 : 7;
@@ -1459,6 +1542,7 @@ function updateCamera(dt) {
     const desired = player.pos.clone().addScaledVector(dir, -dist).add(vec(0, height, 0));
     camera.position.lerp(desired, 1 - Math.exp(-dt * 5.5));
     camera.position.add(jitter.multiplyScalar(0.35));
+    keepCameraAboveWorld();
     const look = player.pos.clone().addScaledVector(dir, 34).add(vec(0, player.mode === 'plane' ? 8 : 5, 0));
     camera.lookAt(look);
   }
@@ -1493,7 +1577,11 @@ function shoot() {
   let best = hits[0] || null;
   if (terrainHit && (!best || terrainHit.distance < best.distance)) best = terrainHit;
   const point = best ? best.point.clone() : camera.position.clone().addScaledVector(dir, 1400);
-  const muzzle = camera.position.clone().addScaledVector(dir, 3).addScaledVector(rightFromYaw(player.yaw), 0.5).add(vec(0, -0.6, 0));
+  let muzzle = camera.position.clone().addScaledVector(dir, 3).addScaledVector(rightFromYaw(player.yaw), 0.5).add(vec(0, -0.6, 0));
+  if (player.mode === 'foot' && adventurer) {
+    adventurer.root.updateMatrixWorld();
+    muzzle = adventurer.root.localToWorld(vec(8, 26, -5));
+  }
   spawnTracer(muzzle, point);
   spawnParticle(muzzle, vec(rnd(5, -5), rnd(5, -2), rnd(5, -5)), 0.08, 2.2, 0xffd27a, 0, 0.9);
   if (best && best.object.userData.entity) {
@@ -1898,7 +1986,7 @@ function renderHelp() {
     <h3>The run</h3>
     <p>The island is <b>about 8 km across</b>. Clear the three red smuggler camps, take the <b>glider</b>, fly 500 m, then launch the <b>floatplane</b> for the final archipelago flight.</p>
     <div class="cols">
-      <div class="card"><h4>Overlay</h4><p>Red beams mark active camps. The minimap shows camps, enemies and your position. Yellow barrels explode — chain them for big kills.</p></div>
+      <div class="card"><h4>Overlay</h4><p>Third-person over-the-shoulder view; the camera pulls in near terrain instead of clipping through it. Red beams mark active camps. Yellow barrels chain-explode.</p></div>
       <div class="card"><h4>Survival</h4><p>Health slowly regenerates out of combat. Green and amber crates restore health and reserve ammo. Boars charge; smugglers shoot from cover.</p></div>
     </div>
     <h3 style="margin-top:18px">Controls</h3>
@@ -2100,7 +2188,10 @@ function applyLook(dx, dy) {
   const lookScale = (player.mode === 'glider' || player.mode === 'plane') ? 0.0011 : 0.0021;
   player.yaw -= dx * lookScale * s;
   const inv = settings.invertY ? -1 : 1;
-  if (player.mode === 'foot') player.pitch = clamp(player.pitch - dy * 0.0021 * s * inv, -1.35, 1.35);
+  if (player.mode === 'foot') {
+    // Over-the-shoulder camera would dive toward the ground when looking far up.
+    player.pitch = clamp(player.pitch - dy * 0.0021 * s * inv, -1.25, 0.85);
+  }
 }
 window.addEventListener('mousemove', (e) => {
   if (gameState !== 'playing') return;
@@ -2161,6 +2252,7 @@ function animate(now) {
   fpsSmooth = lerp(fpsSmooth, 1 / rawDt, 0.08);
   if (gameState === 'playing') {
     updatePlayer(dt);
+    updateAdventurer();
     updateEnemies(dt);
     updatePickups(dt);
     updateParticles(dt);
@@ -2183,6 +2275,7 @@ function init() {
     detail.textContent = 'planting jungle'; buildVegetation(); buildArchipelago();
     detail.textContent = 'placing landmarks'; buildLandmarks();
     detail.textContent = 'spawning the living world'; buildEntities(); buildVehicles(); buildLivingWorld();
+    detail.textContent = 'building the adventurer'; buildAdventurer();
     applySettings(); resetWorld();
     gameState = 'menu'; showScreen('menu');
     if (window.matchMedia && matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches) {
@@ -2202,7 +2295,11 @@ window.IslandDebug = {
   player, camps, enemies, barrels, weather,
   killEnemy, enterVehicle, exitVehicle, explodeBarrel, updateObjectives,
   get mode() { return gameState; },
-  get day() { return dayTime; }
+  get day() { return dayTime; },
+  get adventurer() { return adventurer; },
+  get camera() { return camera; },
+  get terrain() { return terrain; },
+  groundHeight
 };
 setTimeout(init, 70);
 })();
