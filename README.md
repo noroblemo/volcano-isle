@@ -15,7 +15,7 @@ The first load builds the island, jungle, landmarks and weather system in a few 
 
 ## Look and settings
 
-The interface follows the same restrained browser-game style as Pacenote Rally: dark forest-green canvas, paper-coloured HUD, condensed Oswald/Barlow type, orange tape accents, and a settings screen with **Camera / Control / Graphics / Optimization / Audio / World** tabs.
+The interface follows the same restrained browser-game style as Pacenote Rally: dark forest-green canvas, paper-coloured HUD, condensed Oswald/Barlow type, orange-to-yellow tape accents, and a settings screen with **Camera / Control / Graphics / Optimization / Audio / World** tabs.
 
 | Preset | Suggested hardware | Render scale | What changes |
 | --- | --- | --- | --- |
@@ -58,7 +58,8 @@ Press **1–5** in game for quick quality presets. **Auto quality** reacts to re
 - Fresnel water with sun glint, shore band and foam; ACES tone mapping and soft shadows
 - Pirate ship, dock, ruin arch, shipwreck and watchtower landmarks (merged by material)
 - Smugglers, wild boars, explosive fuel barrels and pickups
-- Day/night cycle, clear/rain/storm weather, clouds, birds, smoke and volcanic bombs
+- Day/night cycle, clear/rain/storm weather with slanted rain, ground splashes, darkening clouds and thunder, plus birds, smoke and volcanic bombs
+- Procedural ambient soundtrack with footsteps, weapon/vehicle layers and dynamic wind/rain audio — no external sound files
 - Minimap, objective beacons, HUD, notifications, pause menu and persistent settings
 - Third-person over-the-shoulder camera with eased foot/vehicle switching, precision aim, height-field terrain collision and an above-ground clamp
 - Human-scale fedora-wearing, satchel-and-whip adventurer generated in Blender, with boot-footprint ground clearance and five saved outfit palettes

@@ -134,7 +134,7 @@ const DEFAULT_SETTINGS = {
   quality: 'Medium', renderScale: 85, shadows: true, vegetation: 62,
   drawDistance: 12000, particles: 60, rain: true, autoQuality: true,
   fov: 72, followDistance: 100, shake: 100, sensitivity: 100, invertY: false,
-  aim: true, master: 75, sfx: 85, wind: 45, dayLength: 420, liveWorld: true, hints: true,
+  aim: true, master: 75, music: 55, sfx: 85, wind: 45, dayLength: 420, liveWorld: true, hints: true,
   outfit: 'Explorer'
 };
 const QUALITY = {
@@ -147,8 +147,8 @@ const QUALITY = {
 const SETTING_BOUNDS = {
   renderScale: [50, 120], vegetation: [0, 100], particles: [0, 100],
   drawDistance: [3000, 30000], fov: [60, 100], followDistance: [50, 180],
-  shake: [0, 150], sensitivity: [30, 200], master: [0, 100], sfx: [0, 100],
-  wind: [0, 100], dayLength: [90, 900]
+  shake: [0, 150], sensitivity: [30, 200], master: [0, 100], music: [0, 100],
+  sfx: [0, 100], wind: [0, 100], dayLength: [90, 900]
 };
 function loadSettings() {
   try {
@@ -210,11 +210,12 @@ function applySettings() {
     const max = rainPoints.geometry.attributes.position.count;
     rainPoints.geometry.setDrawRange(0, Math.floor(max * settings.particles / 100 * (settings.rain ? 1 : 0)));
   }
-  if (audio.masterGain) {
-    audio.masterGain.gain.value = settings.master / 100;
-    audio.sfxGain.gain.value = settings.sfx / 100;
-    audio.windGain.gain.value = settings.wind / 100 * 0.18;
+  if (rainStreaks) {
+    const max = rainStreaks.geometry.attributes.position.count;
+    const count = Math.floor(max * settings.particles / 100 * (settings.rain ? 1 : 0) / 2) * 2;
+    rainStreaks.geometry.setDrawRange(0, count);
   }
+  updateAudio(0);
   $('qualityTag').textContent = settings.quality.toUpperCase();
   queueSaveSettings();
 }
@@ -319,6 +320,8 @@ const vec = (x, y, z) => new THREE.Vector3(x, y, z);
 const dummy = new THREE.Object3D();
 const vegMeshes = [];
 let rainPoints = null;
+let rainStreaks = null;
+let cloudMaterial = null;
 
 /* ---------- terrain ---------- */
 let terrain = null;
@@ -1080,7 +1083,8 @@ const player = {
   speed: 0, throttle: 0, bank: 0, airPitch: 0,
   gliderUnlocked: false, planeUnlocked: false, finalComplete: false,
   glideDistance: 0, planeDistance: 0, kills: 0, wildlifeKills: 0,
-  paused: false, reloadTimer: 0, fireTimer: 0, aiming: false, sprinting: false
+  paused: false, reloadTimer: 0, fireTimer: 0, aiming: false, sprinting: false,
+  stepTimer: 0, wasGrounded: true
 };
 
 function addHitSphere(group, entity, y, radius, head) {
@@ -1374,8 +1378,23 @@ function buildLivingWorld() {
   }
 }
 
-/* ---------- audio ---------- */
-const audio = { ctx: null, masterGain: null, sfxGain: null, windGain: null, wind: null, noise: null };
+/* ---------- audio ----------
+   Everything is synthesised at runtime: no audio files, no network, no license
+   baggage. The music is a slow D-minor pad/arpeggio loop; weather and vehicles
+   get their own continuous layers. */
+const audio = {
+  ctx: null, masterGain: null, sfxGain: null, musicGain: null, windGain: null, rainGain: null,
+  wind: null, rain: null, noise: null, engine: null, engineGain: null, engineFilter: null,
+  musicTimer: 0, musicStep: 0, nextNoteTime: 0
+};
+const MUSIC_PROG = [
+  [50, 53, 57], [46, 50, 53], [41, 45, 48], [48, 52, 55],
+  [43, 46, 50], [46, 50, 53], [50, 53, 57], [45, 49, 52]
+];
+const MUSIC_ARP = [62, 65, 67, 69, 72, 74, 72, 69];
+const MUSIC_STEP = 60 / 76 / 2;
+const midiFreq = (n) => 440 * Math.pow(2, (n - 69) / 12);
+
 function initAudio() {
   if (audio.ctx) {
     if (audio.ctx.state === 'suspended') {
@@ -1389,24 +1408,133 @@ function initAudio() {
     audio.ctx = new AC();
     audio.masterGain = audio.ctx.createGain();
     audio.sfxGain = audio.ctx.createGain();
+    audio.musicGain = audio.ctx.createGain();
     audio.windGain = audio.ctx.createGain();
+    audio.rainGain = audio.ctx.createGain();
+    audio.engineGain = audio.ctx.createGain();
+    audio.windGain.gain.value = 0;
+    audio.rainGain.gain.value = 0;
+    audio.engineGain.gain.value = 0;
     audio.masterGain.connect(audio.ctx.destination);
     audio.sfxGain.connect(audio.masterGain);
+    audio.musicGain.connect(audio.masterGain);
     audio.windGain.connect(audio.masterGain);
-    const len = audio.ctx.sampleRate * 2;
+    audio.rainGain.connect(audio.masterGain);
+    audio.engineGain.connect(audio.sfxGain);
+
+    const len = Math.floor(audio.ctx.sampleRate * 3);
     const buf = audio.ctx.createBuffer(1, len, audio.ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * 0.5;
     audio.noise = buf;
-    const src = audio.ctx.createBufferSource();
-    src.buffer = buf; src.loop = true;
-    const filter = audio.ctx.createBiquadFilter();
-    filter.type = 'lowpass'; filter.frequency.value = 620;
-    src.connect(filter); filter.connect(audio.windGain);
-    src.start();
-    audio.wind = src;
+
+    const windSrc = audio.ctx.createBufferSource();
+    windSrc.buffer = buf; windSrc.loop = true;
+    const windFilter = audio.ctx.createBiquadFilter();
+    windFilter.type = 'lowpass'; windFilter.frequency.value = 620;
+    windSrc.connect(windFilter); windFilter.connect(audio.windGain);
+    windSrc.start(); audio.wind = windSrc;
+
+    const rainSrc = audio.ctx.createBufferSource();
+    rainSrc.buffer = buf; rainSrc.loop = true; rainSrc.playbackRate.value = 1.35;
+    const rainHigh = audio.ctx.createBiquadFilter();
+    rainHigh.type = 'highpass'; rainHigh.frequency.value = 900;
+    const rainLow = audio.ctx.createBiquadFilter();
+    rainLow.type = 'lowpass'; rainLow.frequency.value = 5600;
+    rainSrc.connect(rainHigh); rainHigh.connect(rainLow); rainLow.connect(audio.rainGain);
+    rainSrc.start(); audio.rain = rainSrc;
+
+    const engine = audio.ctx.createOscillator();
+    engine.type = 'sawtooth'; engine.frequency.value = 58;
+    const engineFilter = audio.ctx.createBiquadFilter();
+    engineFilter.type = 'lowpass'; engineFilter.frequency.value = 380;
+    engine.connect(engineFilter); engineFilter.connect(audio.engineGain);
+    engine.start(); audio.engine = engine; audio.engineFilter = engineFilter;
+
     applySettings();
+    startMusic();
   } catch (e) {}
+}
+function musicNote(note, time, dur, gain, type = 'sine', cutoff = 1800, attack = 0.02) {
+  if (!audio.ctx || !audio.musicGain) return;
+  const o = audio.ctx.createOscillator(), g = audio.ctx.createGain(), f = audio.ctx.createBiquadFilter();
+  o.type = type; o.frequency.setValueAtTime(midiFreq(note), time);
+  f.type = 'lowpass'; f.frequency.value = cutoff;
+  g.gain.setValueAtTime(0.0001, time);
+  g.gain.linearRampToValueAtTime(gain, time + attack);
+  g.gain.setValueAtTime(gain, time + Math.max(attack, dur * 0.55));
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+  o.connect(f); f.connect(g); g.connect(audio.musicGain);
+  o.start(time); o.stop(time + dur + 0.05);
+}
+function musicNoise(time, dur, gain, cutoff) {
+  if (!audio.ctx || !audio.noise || !audio.musicGain) return;
+  const src = audio.ctx.createBufferSource(); src.buffer = audio.noise;
+  const f = audio.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = cutoff; f.Q.value = 0.7;
+  const g = audio.ctx.createGain();
+  g.gain.setValueAtTime(gain, time);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+  src.connect(f); f.connect(g); g.connect(audio.musicGain);
+  src.start(time); src.stop(time + dur + 0.02);
+}
+function scheduleMusic() {
+  if (!audio.ctx || audio.ctx.state !== 'running' || settings.music <= 0) {
+    if (audio.ctx) audio.nextNoteTime = audio.ctx.currentTime + 0.12;
+    return;
+  }
+  if (audio.nextNoteTime < audio.ctx.currentTime - 0.4) audio.nextNoteTime = audio.ctx.currentTime + 0.05;
+  while (audio.nextNoteTime < audio.ctx.currentTime + 0.55) {
+    const s = audio.musicStep;
+    const chord = MUSIC_PROG[Math.floor(s / 8) % MUSIC_PROG.length];
+    const t = audio.nextNoteTime;
+    if (s % 8 === 0) {
+      for (const n of chord) musicNote(n, t, MUSIC_STEP * 7.4, 0.026, 'sine', 1500, 0.55);
+      musicNote(chord[0] - 12, t, MUSIC_STEP * 6.6, 0.070, 'triangle', 420, 0.05);
+    }
+    musicNote(MUSIC_ARP[s % MUSIC_ARP.length], t, MUSIC_STEP * 1.5, 0.034, 'triangle', 2600, 0.008);
+    if (s % 2 === 0) musicNoise(t, 0.045, 0.010, 5200);
+    audio.nextNoteTime += MUSIC_STEP;
+    audio.musicStep++;
+  }
+}
+function startMusic() {
+  if (audio.musicTimer || !audio.ctx) return;
+  audio.nextNoteTime = audio.ctx.currentTime + 0.12;
+  audio.musicTimer = setInterval(scheduleMusic, 180);
+  scheduleMusic();
+}
+function smoothAudio(param, target, dt, rate) {
+  param.value = dt > 0 ? lerp(param.value, target, 1 - Math.exp(-dt * rate)) : target;
+}
+function updateEngineAudio(dt) {
+  if (!audio.ctx || !audio.engineGain || !audio.engine || audio.ctx.state !== 'running') return;
+  let target = 0, freq = 58;
+  if (player.mode === 'buggy') {
+    target = 0.055 + Math.min(0.075, Math.abs(player.speed) / 850);
+    freq = 58 + Math.abs(player.speed) * 1.35;
+  } else if (player.mode === 'plane') {
+    target = 0.045 + Math.min(0.085, player.speed / 1900);
+    freq = 88 + player.speed * 0.62;
+  } else if (player.mode === 'glider') {
+    target = 0.014 + Math.min(0.030, player.speed / 4200);
+    freq = 105 + player.speed * 0.28;
+  }
+  smoothAudio(audio.engineGain.gain, target * settings.sfx / 100, dt, 10);
+  smoothAudio(audio.engine.frequency, freq, dt, 8);
+}
+function updateAudio(dt) {
+  if (!audio.ctx || !audio.masterGain) return;
+  smoothAudio(audio.masterGain.gain, settings.master / 100, dt, 12);
+  smoothAudio(audio.musicGain.gain, settings.music / 100 * 0.6, dt, 6);
+  smoothAudio(audio.sfxGain.gain, settings.sfx / 100, dt, 12);
+  let wind = settings.wind / 100 * (0.035 + weather.intensity * 0.22);
+  if (player.mode === 'buggy') wind += settings.wind / 100 * Math.abs(player.speed) / 1100;
+  else if (player.mode === 'glider') wind += settings.wind / 100 * player.speed / 850;
+  else if (player.mode === 'plane') wind += settings.wind / 100 * player.speed / 620;
+  smoothAudio(audio.windGain.gain, clamp(wind, 0, 0.35), dt, 5);
+  const rain = settings.rain ? clamp(weather.intensity * 0.24 * (0.6 + settings.wind / 200), 0, 0.26) : 0;
+  smoothAudio(audio.rainGain.gain, rain, dt, 4);
+  updateEngineAudio(dt);
 }
 function tone(freq, dur, gain, type = 'sine', slide = 0) {
   if (!audio.ctx || settings.master <= 0) return;
@@ -1436,8 +1564,16 @@ function sfx(name) {
   else if (name === 'hit') { tone(420, 0.06, 0.12, 'triangle', -180); }
   else if (name === 'pickup') { tone(560, 0.12, 0.14, 'sine', 260); }
   else if (name === 'unlock') { tone(440, 0.14, 0.16, 'triangle', 220); setTimeout(() => tone(660, 0.22, 0.14, 'triangle', 220), 120); }
-  else if (name === 'thunder') { noiseBurst(1.7, 0.45, 420); }
+  else if (name === 'thunder') { noiseBurst(1.7, 0.45, 420); tone(58, 1.5, 0.20, 'sine', -24); }
   else if (name === 'hurt') { tone(130, 0.22, 0.25, 'sawtooth', -60); }
+  else if (name === 'step') { noiseBurst(0.055, 0.045, 820); tone(96, 0.05, 0.025, 'sine', -28); }
+  else if (name === 'sprintStep') { noiseBurst(0.07, 0.070, 1150); tone(112, 0.05, 0.035, 'sine', -34); }
+  else if (name === 'jump') { tone(190, 0.13, 0.085, 'triangle', 130); }
+  else if (name === 'land') { noiseBurst(0.11, 0.095, 620); tone(84, 0.12, 0.080, 'sine', -34); }
+  else if (name === 'reload') { noiseBurst(0.05, 0.060, 2400); setTimeout(() => noiseBurst(0.05, 0.075, 1800), 180); }
+  else if (name === 'empty') { tone(180, 0.04, 0.050, 'square', -40); }
+  else if (name === 'down') { tone(240, 0.22, 0.110, 'sawtooth', -150); noiseBurst(0.12, 0.085, 700); }
+  else if (name === 'ui') { tone(520, 0.05, 0.045, 'triangle', 120); }
 }
 
 /* ---------- particles / explosions ---------- */
@@ -1574,7 +1710,9 @@ let lavaTimer = 16;
 const skyDayTop = new THREE.Color(0x3f7fb5), skyNightTop = new THREE.Color(0x081426);
 const skyDayHorizon = new THREE.Color(0xc8d6cf), skyDawnHorizon = new THREE.Color(0xe6a66c), skyNightHorizon = new THREE.Color(0x101d24);
 const fogDay = new THREE.Color(0x9bb3a6), fogNight = new THREE.Color(0x14212a), fogDawn = new THREE.Color(0xc79b73);
+const cloudClear = new THREE.Color(0xe8e8dc), cloudStorm = new THREE.Color(0x535f67);
 const colA = new THREE.Color(), colB = new THREE.Color();
+let splashTimer = 0;
 
 function createRain() {
   const max = 1500;
@@ -1588,10 +1726,28 @@ function createRain() {
   rainPoints = new THREE.Points(g, mat);
   rainPoints.frustumCulled = false;
   scene.add(rainPoints);
+
+  // Slanted line segments read as falling rain much better than points alone.
+  const segs = 900;
+  const lines = new Float32Array(segs * 6);
+  for (let i = 0; i < segs; i++) {
+    const o = i * 6, x = rnd(190, -190), y = rnd(210, -110), z = rnd(190, -190);
+    const len = rnd(17, 8), slant = rnd(8, 3);
+    lines[o] = x; lines[o + 1] = y; lines[o + 2] = z;
+    lines[o + 3] = x + slant; lines[o + 4] = y + len; lines[o + 5] = z;
+  }
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.BufferAttribute(lines, 3));
+  const lm = new THREE.LineBasicMaterial({ color: 0xd6e9f0, transparent: true, opacity: 0.42, depthWrite: false });
+  rainStreaks = new THREE.LineSegments(lg, lm);
+  rainStreaks.frustumCulled = false;
+  rainStreaks.visible = false;
+  scene.add(rainStreaks);
 }
 function createClouds() {
   const geo = new THREE.IcosahedronGeometry(1, 1);
   const mat = new THREE.MeshStandardMaterial({ color: 0xe8e8dc, roughness: 1, transparent: true, opacity: 0.72, depthWrite: false, flatShading: true });
+  cloudMaterial = mat;
   for (let i = 0; i < 36; i++) {
     const c = new THREE.Mesh(geo, mat);
     c.position.set(rnd(19000, -19000), rnd(3900, 2400), rnd(19000, -19000));
@@ -1674,19 +1830,56 @@ function updateEnvironment(dt, inMenu = false) {
     if (weather.intensity < 0.02) weather.mode = 'clear';
   }
 
+  const raining = settings.rain && weather.intensity > 0.01;
+  const windDrift = (8 + weather.intensity * 22) * dt;
   if (rainPoints) {
     rainPoints.position.copy(camera.position);
-    rainPoints.material.opacity = settings.rain ? 0.55 * weather.intensity : 0;
-    if (settings.rain && weather.intensity > 0.01) {
+    rainPoints.visible = raining;
+    rainPoints.material.opacity = raining ? 0.36 + weather.intensity * 0.2 : 0;
+    if (raining) {
       const arr = rainPoints.geometry.attributes.position.array;
       const fall = (260 + weather.intensity * 320) * dt;
-      for (let i = 1; i < arr.length; i += 3) {
-        arr[i] -= fall;
-        if (arr[i] < -110) arr[i] += 320;
+      for (let i = 0; i < arr.length; i += 3) {
+        arr[i] += windDrift;
+        if (arr[i] > 190) arr[i] -= 380;
+        arr[i + 1] -= fall;
+        if (arr[i + 1] < -110) arr[i + 1] += 320;
       }
       rainPoints.geometry.attributes.position.needsUpdate = true;
     }
   }
+  if (rainStreaks) {
+    rainStreaks.position.copy(camera.position);
+    rainStreaks.visible = raining;
+    rainStreaks.material.opacity = raining ? 0.24 + weather.intensity * 0.24 : 0;
+    if (raining) {
+      const arr = rainStreaks.geometry.attributes.position.array;
+      const fall = (300 + weather.intensity * 360) * dt;
+      for (let i = 0; i < arr.length; i += 6) {
+        for (const o of [i, i + 3]) {
+          arr[o] += windDrift;
+          if (arr[o] > 190) arr[o] -= 380;
+          arr[o + 1] -= fall;
+          if (arr[o + 1] < -110) arr[o + 1] += 320;
+        }
+      }
+      rainStreaks.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+  if (cloudMaterial) {
+    cloudMaterial.color.copy(cloudClear).lerp(cloudStorm, weather.intensity * 0.88);
+    cloudMaterial.opacity = 0.72 + weather.intensity * 0.18;
+  }
+  if (!inMenu && raining && weather.intensity > 0.12) {
+    splashTimer -= dt;
+    if (splashTimer <= 0) {
+      splashTimer = 0.09 / Math.max(0.35, weather.intensity);
+      const a = rnd(TAU), d = rnd(110, 25);
+      const sx = player.pos.x + Math.cos(a) * d, sz = player.pos.z + Math.sin(a) * d;
+      const sy = Math.max(groundHeight(sx, sz), 0) + 1.5;
+      spawnParticle(vec(sx, sy, sz), vec(rnd(8, -8), rnd(16, 7), rnd(8, -8)), rnd(0.45, 0.24), rnd(2.2, 1.1), 0xbcd9e0, 18, 0.42);
+    }
+  } else splashTimer = 0;
   for (const c of clouds) {
     c.position.x += c.userData.speed * dt * (1 + weather.intensity * 1.5);
     if (c.position.x > 21000) c.position.x = -21000;
@@ -1803,7 +1996,7 @@ function enterVehicle(mode) {
   camTransition = 1;
   player.vel.set(0, 0, 0);
   player.bank = 0;
-  player.grounded = false;
+  player.grounded = false; player.wasGrounded = false; player.stepTimer = 0;
   setVehicleVisibility();
   toast(mode === 'buggy' ? 'BUGGY — WASD DRIVE · E EXIT' : mode === 'glider' ? 'GLIDER — W DIVE · S CLIMB · A/D BANK' : 'FLOATPLANE — W THROTTLE · ↑↓ PITCH · E EXIT', 'good');
 }
@@ -1817,7 +2010,7 @@ function exitVehicle() {
   player.sprinting = false;
   camTransition = 1;
   player.speed = 0; player.throttle = 0; player.vel.set(0, 0, 0);
-  player.bank = 0; player.airPitch = 0; player.grounded = false;
+  player.bank = 0; player.airPitch = 0; player.grounded = false; player.wasGrounded = false; player.stepTimer = 0;
   setVehicleVisibility();
 }
 function updatePlayer(dt) {
@@ -1851,12 +2044,26 @@ function updatePlayer(dt) {
     const k = 1 - Math.exp(-dt * 11);
     player.vel.x = lerp(player.vel.x, target.x, k);
     player.vel.z = lerp(player.vel.z, target.z, k);
-    if (keys.Space && player.grounded) { player.vel.y = 34; player.grounded = false; }
+    if (keys.Space && player.grounded) { player.vel.y = 34; player.grounded = false; player.wasGrounded = false; sfx('jump'); }
     player.vel.y -= 80 * dt;
     const prevX = player.pos.x, prevZ = player.pos.z;
     player.pos.addScaledVector(player.vel, dt);
     const ground = Math.max(groundHeight(player.pos.x, player.pos.z), 0.5) + EYE_HEIGHT;
-    if (player.pos.y < ground) { player.pos.y = ground; player.vel.y = 0; player.grounded = true; }
+    if (player.pos.y < ground) { player.pos.y = ground; player.vel.y = 0; }
+    const wasGrounded = player.wasGrounded;
+    player.grounded = player.pos.y <= ground + 0.01;
+    player.wasGrounded = player.grounded;
+    if (player.grounded && !wasGrounded) {
+      sfx('land');
+      spawnDust(player.pos.clone().add(vec(0, -EYE_HEIGHT + 1, 0)), groundHeight(player.pos.x, player.pos.z) < 5 ? 0xbed7d8 : 0x9d8a68, 4);
+    }
+    if (player.grounded && moveSpeed > 3) {
+      player.stepTimer -= dt;
+      if (player.stepTimer <= 0) {
+        sfx(player.sprinting ? 'sprintStep' : 'step');
+        player.stepTimer = player.sprinting ? 0.28 : 0.43;
+      }
+    } else player.stepTimer = 0;
     if (player.sprinting && player.grounded && rng() < dt * 9) {
       spawnDust(player.pos.clone().add(vec(0, -EYE_HEIGHT + 1, 0)), groundHeight(player.pos.x, player.pos.z) < 5 ? 0xbed7d8 : 0x9d8a68, 2);
     }
@@ -1908,7 +2115,6 @@ function updatePlayer(dt) {
       if (rng() < dt * 8) spawnDust(g.position, 0x9d8a68, 2);
     }
     player.pos.copy(g.position);
-    if (audio.windGain) audio.windGain.gain.value = (settings.wind / 100) * (0.12 + player.speed / 500);
   } else if (player.mode === 'plane') {
     const g = vehicles.plane.group;
     const thr = keys.KeyW ? 1 : keys.KeyS ? -0.55 : 0;
@@ -1945,7 +2151,6 @@ function updatePlayer(dt) {
       wakePos.y = Math.max(groundHeight(wakePos.x, wakePos.z), 0) + 2;
       spawnParticle(wakePos, vec(rnd(8, -8), rnd(8, 1), rnd(8, -8)), rnd(0.9, 0.4), rnd(4, 1.5), 0xd9eef0, 4, 0.6);
     }
-    if (audio.windGain) audio.windGain.gain.value = (settings.wind / 100) * (0.1 + player.speed / 420);
   }
 }
 
@@ -2025,11 +2230,12 @@ function showHitmarker() {
 function reload() {
   if (player.mode !== 'foot' || player.reloadTimer > 0 || player.reserve <= 0 || player.ammo >= MAG_SIZE) return;
   player.reloadTimer = 1.35;
+  sfx('reload');
   showHint('RELOADING', 1.35, true);
 }
 function shoot() {
   if (gameState !== 'playing' || player.mode !== 'foot' || player.fireTimer > 0 || player.reloadTimer > 0) return;
-  if (player.ammo <= 0) { reload(); return; }
+  if (player.ammo <= 0) { player.fireTimer = 0.25; sfx('empty'); reload(); return; }
   player.ammo--; player.fireTimer = 0.15;
   sfx('shot'); addShake(0.16);
   const aiming = player.aiming && settings.aim;
@@ -2381,6 +2587,7 @@ function resetWorld() {
   player.vel.set(0, 0, 0);
   player.aiming = false;
   player.sprinting = false;
+  player.grounded = true; player.wasGrounded = true; player.stepTimer = 0;
   player.yaw = Math.atan2(SPAWN.x, SPAWN.z);
   player.pitch = -0.04;
   player.health = 100; player.ammo = MAG_SIZE; player.reserve = 180;
@@ -2486,7 +2693,8 @@ function renderSettings() {
       '<div class="card"><h4>RECOMMENDED</h4><p>4–8 GB: Low · 8–16 GB: Medium · 16–32 GB: High · 32 GB+: Epic. Press 1/2/3/4/5 in game for quick presets.</p></div>';
   } else if (settingsTab === 'Audio') {
     rows = settingRow('Master volume', 'Everything', rangeControl('master', 0, 100, 5, settings.master), settings.master + '%') +
-      settingRow('Effects', 'Gunfire, explosions, pickups', rangeControl('sfx', 0, 100, 5, settings.sfx), settings.sfx + '%') +
+      settingRow('Music', 'Slow ambient island theme', rangeControl('music', 0, 100, 5, settings.music), settings.music + '%') +
+      settingRow('Effects', 'Gunfire, footsteps, explosions', rangeControl('sfx', 0, 100, 5, settings.sfx), settings.sfx + '%') +
       settingRow('Wind', 'Ambient wind and flight speeds', rangeControl('wind', 0, 100, 5, settings.wind), settings.wind + '%');
   } else {
     rows = settingRow('Day length', 'Seconds for a full day/night cycle', rangeControl('dayLength', 90, 900, 30, settings.dayLength), Math.round(settings.dayLength) + 's') +
@@ -2672,6 +2880,7 @@ $('menu').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   initAudio();
+  sfx('ui');
   const a = btn.dataset.action;
   if (a === 'play') startGame();
   else openPanel(a, 'menu');
@@ -2694,6 +2903,7 @@ $('fullscreenBtn').addEventListener('click', () => {
   else document.exitFullscreen();
 });
 $('panelContent').addEventListener('click', (e) => {
+  sfx('ui');
   const outfit = e.target.closest('[data-outfit]');
   if (outfit) {
     settings.outfit = outfit.dataset.outfit;
@@ -2835,12 +3045,14 @@ function animate(now) {
     updatePickups(dt);
     updateParticles(dt);
     updateEnvironment(dt);
+    updateAudio(dt);
     updateCamera(dt);
     if (mouseFire && !dragMoved && player.mode === 'foot') shoot();
     updateHUD(dt);
   } else {
     updateParticles(dt * 0.35);
     updateEnvironment(dt * 0.55, true);
+    updateAudio(dt);
     updateCamera(dt);
   }
   skyMesh.position.copy(camera.position);
@@ -2877,6 +3089,10 @@ window.IslandDebug = {
   get adventurer() { return adventurer; },
   get camera() { return camera; },
   get terrain() { return terrain; },
+  get audio() { return audio; },
+  get rainStreaks() { return rainStreaks; },
+  get cloudMaterial() { return cloudMaterial; },
+  get particles() { return particles; },
   groundHeight
 };
 setTimeout(init, 70);
