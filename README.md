@@ -1,8 +1,12 @@
 # Volcano Isle — 3D browser game
 
-A compact, offline, open-world browser game built with vendored Three.js. Third-person on-foot exploration with an original fedora-wearing adventurer modelled in Blender. No account, no download, no build step.
+> ## [▶ PLAY VOLCANO ISLE NOW](https://noroblemo.github.io/volcano-isle/)
+>
+> **Public play link — no account, no download, no build step.** Best in desktop Chrome, Edge or Firefox.
 
-## Run
+A compact, offline, open-world browser game built with vendored Three.js. Third-person on-foot exploration with an original fedora-wearing adventurer modelled in Blender.
+
+## Run locally
 
 - Double-click **`PLAY_ISLAND.bat`** — starts a tiny local server and opens the game in your default browser.
 - Or open **`index.html`** directly in Chrome/Edge/Firefox.
