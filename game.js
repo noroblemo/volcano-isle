@@ -115,7 +115,7 @@ const OUTFITS = {
   Volcano: {
     desc: 'Ember-orange jacket built for the black sand.',
     coat: '#963c24', shirt: '#e3c9a2', strap: '#3a241c', satchel: '#5c3222',
-    skin: '#b98a65', eyes: '#1c1712', hat: '#4e2e22', band: '#ff6b1a',
+    skin: '#b98a65', eyes: '#1c1712', hat: '#4e2e22', band: '#ffb52e',
     arm: '#963c24', hand: '#b98a65', trouser: '#4b4038', boot: '#241d19', whip: '#3a241c'
   },
   Safari: {
@@ -308,7 +308,7 @@ const M = {
   canvas: new THREE.MeshStandardMaterial({ color: 0xdcd6be, map: TEX.fabric, roughness: 1, side: THREE.DoubleSide }),
   metal: new THREE.MeshStandardMaterial({ color: 0x3c4642, map: TEX.metal, roughness: 0.38, metalness: 0.62 }),
   barrel: new THREE.MeshStandardMaterial({ color: 0xb8412d, map: TEX.metal, roughness: 0.5, metalness: 0.35 }),
-  ember: new THREE.MeshStandardMaterial({ color: 0xff6426, emissive: 0xff3d0a, emissiveIntensity: 2.8 }),
+  ember: new THREE.MeshStandardMaterial({ color: 0xffa32e, emissive: 0xff6a12, emissiveIntensity: 2.8 }),
   cloth: new THREE.MeshStandardMaterial({ color: 0x344b3e, map: TEX.fabric, roughness: 1 }),
   skin: new THREE.MeshStandardMaterial({ color: 0xb98a65, roughness: 0.92 }),
   red: new THREE.MeshStandardMaterial({ color: 0xa8322b, map: TEX.fabric, roughness: 0.95 }),
@@ -546,6 +546,83 @@ const lavaSmoke = [];
 const worldProps = new THREE.Group();
 scene.add(worldProps);
 
+/* ---------- object collision ----------
+   Static props use a spatial hash of ground-level cylinders. Enemies, barrels
+   and the parked buggy use a small dynamic list rebuilt each frame. This is
+   intentionally cheaper than raycasting merged terrain/meshes every step. */
+const COLLISION_CELL = 140;
+const PLAYER_RADIUS = 4.6;
+const collisionGrid = new Map();
+const dynamicColliders = [];
+function colliderCell(x, z) {
+  return Math.floor(x / COLLISION_CELL) + ':' + Math.floor(z / COLLISION_CELL);
+}
+function addCollider(x, z, radius, height, y = groundHeight(x, z), dynamic = false) {
+  const c = { x, z, r: radius, h: height, y };
+  if (dynamic) dynamicColliders.push(c);
+  else {
+    const key = colliderCell(x, z);
+    let bucket = collisionGrid.get(key);
+    if (!bucket) { bucket = []; collisionGrid.set(key, bucket); }
+    bucket.push(c);
+  }
+  return c;
+}
+function forNearbyColliders(x, z, visit) {
+  const cx = Math.floor(x / COLLISION_CELL), cz = Math.floor(z / COLLISION_CELL);
+  for (let ix = cx - 1; ix <= cx + 1; ix++) {
+    for (let iz = cz - 1; iz <= cz + 1; iz++) {
+      const bucket = collisionGrid.get(ix + ':' + iz);
+      if (bucket) for (const c of bucket) visit(c);
+    }
+  }
+  for (const c of dynamicColliders) visit(c);
+}
+function updateDynamicColliders() {
+  dynamicColliders.length = 0;
+  const buggy = vehicles.buggy && vehicles.buggy.group;
+  if (buggy && buggy.visible && player.mode !== 'buggy') {
+    addCollider(buggy.position.x, buggy.position.z, 15, 26, buggy.position.y, true);
+  }
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const r = e.kind === 'boar' ? 12 : 9;
+    addCollider(e.group.position.x, e.group.position.z, r, 30, e.group.position.y, true);
+  }
+  for (const b of barrels) {
+    if (b.exploded) continue;
+    addCollider(b.pos.x, b.pos.z, 7.5, 15, b.group.position.y, true);
+  }
+}
+function resolveFootCollisions(prevX, prevZ) {
+  const foot = player.pos.y - EYE_HEIGHT;
+  // Two passes let a diagonal approach slide around a corner instead of sticking.
+  for (let pass = 0; pass < 2; pass++) {
+    let moved = false;
+    forNearbyColliders(player.pos.x, player.pos.z, (c) => {
+      if (foot > c.y + c.h - 1.5) return;
+      let dx = player.pos.x - c.x, dz = player.pos.z - c.z;
+      const min = c.r + PLAYER_RADIUS;
+      let d2 = dx * dx + dz * dz;
+      if (d2 >= min * min) return;
+      let d = Math.sqrt(d2);
+      if (d < 0.001) {
+        dx = prevX - c.x; dz = prevZ - c.z;
+        d = Math.hypot(dx, dz);
+        if (d < 0.001) { dx = 1; dz = 0; d = 1; }
+      }
+      const nx = dx / d, nz = dz / d;
+      const push = min - d + 0.08;
+      player.pos.x += nx * push;
+      player.pos.z += nz * push;
+      const into = player.vel.x * nx + player.vel.z * nz;
+      if (into < 0) { player.vel.x -= into * nx; player.vel.z -= into * nz; }
+      moved = true;
+    });
+    if (!moved) break;
+  }
+}
+
 function validPlant(x, z, h, minH, maxH) {
   if (h < minH || h > maxH) return false;
   if (Math.hypot(x - AIRFIELD.x, z - AIRFIELD.z) < 460) return false;
@@ -603,6 +680,7 @@ function buildVegetation() {
     if (!p) continue;
     const s = rnd(1.25, 0.72);
     const yaw = rnd(TAU);
+    addCollider(p.x, p.z, 3.2 * s, 22 * s, p.h);
     dummy.position.set(p.x, p.h, p.z);
     dummy.rotation.set(0, yaw, rnd(0.09, -0.09));
     dummy.scale.set(s, s, s);
@@ -638,6 +716,7 @@ function buildVegetation() {
     dummy.position.set(p.x, p.h, p.z);
     dummy.rotation.set(rnd(0.4), rnd(TAU), rnd(0.4));
     const s = rnd(1.8, 0.65);
+    addCollider(p.x, p.z, 4.2 * s, 8 * s, p.h);
     dummy.scale.set(s * rnd(1.3, 0.8), s * rnd(1.1, 0.6), s * rnd(1.3, 0.8));
     dummy.updateMatrix();
     bushMesh.setMatrixAt(bi, dummy.matrix);
@@ -662,6 +741,7 @@ function buildVegetation() {
     dummy.position.set(x, h + rnd(1.5), z);
     dummy.rotation.set(rnd(TAU), rnd(TAU), rnd(TAU));
     const s = rnd(2.6, 0.5);
+    addCollider(x, z, 6 * s, 10 * s, h);
     dummy.scale.set(s * rnd(1.6, 0.6), s * rnd(0.9, 0.35), s * rnd(1.5, 0.6));
     dummy.updateMatrix();
     rockMesh.setMatrixAt(ri, dummy.matrix);
@@ -775,6 +855,7 @@ function buildPirateShip() {
   const g = new THREE.Group();
   g.position.set(4550, 2, -1450);
   g.rotation.y = -0.55;
+  addCollider(4550, -1450, 78, 30, 2);
   g.add(box(156, 24, 40, M.wood, 0, 10, 0));
   g.add(box(130, 5, 34, M.plank, 0, 23, 0));
   const bow = new THREE.Mesh(new THREE.ConeGeometry(21, 58, 4), M.wood);
@@ -794,7 +875,7 @@ function buildPirateShip() {
   }
   const lamp = new THREE.Mesh(new THREE.SphereGeometry(3, 8, 6), M.ember);
   lamp.position.set(-64, 30, 0); g.add(lamp);
-  const l = new THREE.PointLight(0xff8a3d, 18, 260, 2); l.position.copy(lamp.position); g.add(l);
+  const l = new THREE.PointLight(0xffb14a, 18, 260, 2); l.position.copy(lamp.position); g.add(l);
   fireLights.push({ light: l, phase: 0 });
   mergeStaticGroup(g);
   worldProps.add(g);
@@ -876,7 +957,10 @@ function buildDock() {
     const x = 3260 + i * 26;
     const h = Math.max(groundHeight(x, 640), 3.2);
     g.add(box(23, 1.5, 220, M.plank, x, h + 2, 640));
-    if (i % 3 === 0) for (const z of [540, 740]) g.add(cylinder(2.2, 2.6, 22, M.wood, x, 1, z, 6));
+    if (i % 3 === 0) for (const z of [540, 740]) {
+      g.add(cylinder(2.2, 2.6, 22, M.wood, x, 1, z, 6));
+      addCollider(x, z, 3.2, 24, 1);
+    }
   }
   mergeStaticGroup(g);
   worldProps.add(g);
@@ -887,6 +971,7 @@ function buildRuin() {
   for (const dx of [-26, 26]) {
     g.add(box(18, 74, 18, M.rock, x + dx, y + 37, z));
     g.add(box(22, 5, 22, M.darkRock, x + dx, y + 76, z));
+    addCollider(x + dx, z, 12, 76, y);
   }
   g.add(box(78, 13, 20, M.rock, x, y + 84, z));
   g.add(box(54, 4, 24, M.darkRock, x, y + 93, z));
@@ -904,6 +989,7 @@ function buildShipwreck() {
   const x = 2380, z = 2740, y = Math.max(groundHeight(x, z), 3);
   const hull = box(150, 20, 38, M.wood, x, y + 5, z, 0.7);
   hull.rotation.z = 0.19; g.add(hull);
+  addCollider(x, z, 62, 20, y);
   g.add(box(110, 4, 32, M.darkRock, x, y + 14, z, 0.7));
   const mast = cylinder(1.8, 2.4, 74, M.wood, x + 10, y + 42, z, 6);
   mast.rotation.z = 0.5; g.add(mast);
@@ -915,7 +1001,10 @@ function buildWatchtower() {
   const c = CAMP_DEFS[0];
   const g = new THREE.Group();
   const y = groundHeight(c.x + 92, c.z + 76);
-  for (const dx of [-13, 13]) for (const dz of [-13, 13]) g.add(box(5, 58, 5, M.wood, c.x + 92 + dx, y + 29, c.z + 76 + dz));
+  for (const dx of [-13, 13]) for (const dz of [-13, 13]) {
+    g.add(box(5, 58, 5, M.wood, c.x + 92 + dx, y + 29, c.z + 76 + dz));
+    addCollider(c.x + 92 + dx, c.z + 76 + dz, 4, 58, y);
+  }
   g.add(box(42, 4, 42, M.plank, c.x + 92, y + 59, c.z + 76));
   g.add(box(46, 3, 46, M.wood, c.x + 92, y + 79, c.z + 76));
   for (const dx of [-20, 20]) for (const dz of [-20, 20]) g.add(box(3, 18, 3, M.wood, c.x + 92 + dx, y + 69, c.z + 76 + dz));
@@ -943,12 +1032,15 @@ function buildCamps() {
       tent.rotation.y = rot + Math.PI / 4;
       tent.castShadow = true;
       s.add(tent);
+      addCollider(c.x + dx, c.z + dz, 18, 28, groundHeight(c.x + dx, c.z + dz));
     }
     for (let i = 0; i < 5; i++) {
       const dx = rnd(70, -70), dz = rnd(70, -70);
       s.add(box(rnd(18, 10), rnd(14, 8), rnd(18, 10), M.wood, c.x + dx, groundHeight(c.x + dx, c.z + dz) + 5, c.z + dz, rnd(TAU)));
+      addCollider(c.x + dx, c.z + dz, 8, 14, groundHeight(c.x + dx, c.z + dz));
     }
     const fx = c.x + 15, fz = c.z + 5, fy = groundHeight(fx, fz);
+    addCollider(fx, fz, 9, 10, fy);
     for (let i = 0; i < 5; i++) {
       const log = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 32, 5), M.wood);
       log.position.set(fx, fy + 3, fz); log.rotation.set(Math.PI / 2, 0, (i / 5) * Math.PI);
@@ -957,7 +1049,7 @@ function buildCamps() {
     mergeStaticGroup(s);
     const flame = new THREE.Mesh(new THREE.ConeGeometry(9, 24, 6), M.ember);
     flame.position.set(fx, fy + 16, fz); g.add(flame);
-    const light = new THREE.PointLight(0xff7a30, 34, 420, 2);
+    const light = new THREE.PointLight(0xffa838, 34, 420, 2);
     light.position.set(fx, fy + 20, fz); g.add(light);
     fireLights.push({ light, phase: rnd(TAU), flame });
     worldProps.add(g);
@@ -1081,7 +1173,7 @@ function createPickup(x, z, type) {
   const y = groundHeight(x, z);
   g.position.set(x, y + 5, z);
   const mat = type === 'health' ? new THREE.MeshStandardMaterial({ color: 0x59d08a, emissive: 0x1c6b3b, emissiveIntensity: 0.7 })
-                                : new THREE.MeshStandardMaterial({ color: 0xffb14a, emissive: 0x8a4a10, emissiveIntensity: 0.6 });
+                                : new THREE.MeshStandardMaterial({ color: 0xffc142, emissive: 0x8a5a12, emissiveIntensity: 0.6 });
   const core = softBox(9, 9, 9, 1.6, mat, 0, 0, 0);
   g.add(core);
   g.add(box(13, 2, 2, M.canvas, 0, 0, 4.7));
@@ -1208,7 +1300,7 @@ function updateAdventurer(dt) {
 const vehicles = {};
 function buildVehicles() {
   const buggy = new THREE.Group();
-  buggy.add(softBox(15, 5, 24, 1.6, new THREE.MeshStandardMaterial({ color: 0xe07b2a, roughness: 0.55, metalness: 0.2 }), 0, 7, 0));
+  buggy.add(softBox(15, 5, 24, 1.6, new THREE.MeshStandardMaterial({ color: 0xe9a32b, roughness: 0.55, metalness: 0.2 }), 0, 7, 0));
   buggy.add(softBox(13, 4, 10, 1.2, M.darkRock, 0, 11, 2));
   for (const dx of [-7.5, 7.5]) for (const dz of [-8, 8]) {
     const w = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.2, 3.2, 14), M.darkRock);
@@ -1742,9 +1834,12 @@ function updatePlayer(dt) {
     player.vel.z = lerp(player.vel.z, target.z, k);
     if (keys.Space && player.grounded) { player.vel.y = 34; player.grounded = false; }
     player.vel.y -= 80 * dt;
+    const prevX = player.pos.x, prevZ = player.pos.z;
     player.pos.addScaledVector(player.vel, dt);
     const ground = Math.max(groundHeight(player.pos.x, player.pos.z), 0.5) + EYE_HEIGHT;
     if (player.pos.y < ground) { player.pos.y = ground; player.vel.y = 0; player.grounded = true; }
+    updateDynamicColliders();
+    resolveFootCollisions(prevX, prevZ);
   } else if (player.mode === 'buggy') {
     const g = vehicles.buggy.group;
     const throttle = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
@@ -2441,7 +2536,11 @@ function drawMinimap() {
   const dir = forwardFromYaw(player.yaw);
   const right = rightFromYaw(player.yaw);
   const x = px(player.pos.x), y = py(player.pos.z);
-  ctx.fillStyle = '#ff6b1a';
+  const accent = ctx.createLinearGradient(x - 8, y - 8, x + 8, y + 8);
+  accent.addColorStop(0, '#ff6f1a');
+  accent.addColorStop(0.55, '#ffad21');
+  accent.addColorStop(1, '#ffe14a');
+  ctx.fillStyle = accent;
   ctx.beginPath();
   ctx.moveTo(x + dir.x * 8, y + dir.z * 8);
   ctx.lineTo(x - dir.x * 5 + right.x * 4, y - dir.z * 5 + right.z * 4);
@@ -2745,7 +2844,7 @@ function init() {
   }
 }
 window.IslandDebug = {
-  player, camps, enemies, barrels, weather,
+  player, camps, enemies, barrels, weather, collisionGrid, dynamicColliders,
   killEnemy, enterVehicle, exitVehicle, explodeBarrel, updateObjectives,
   get mode() { return gameState; },
   get day() { return dayTime; },
